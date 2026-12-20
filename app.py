@@ -5,6 +5,8 @@ from tkinter import filedialog, messagebox, ttk
 import openpyxl
 from python_calamine import CalamineWorkbook
 
+BOOK6_TEMPLATE_HEADERS = ['Zpart', 'ZSupplier', 'Z Company Latest', 'Product Line', 'DataSheet', 'PartID', 'Lifecycle', 'Pri', '&& ', 'Flag', 'rep', 'XX', 'XX', 'LW-Status', 'Status', 'Tool', 'Side', 'Mapping', 'Module Name', 'Final Status', 'Final Comment', 'Final Status', 'Comment', 'URLs', 'PartID', 'ZPartNumber', 'ZCompanyName', 'LatestCompany', 'CompanyLC', 'ZLC', 'LastTimeBuyDate', 'LastShipDate', 'EndOfSupportDate', 'Obsolescence date', 'LC-change-Date', 'SourceType', 'ZURLSource', 'OnlineSource', 'OnlineSource', 'RevisionID', 'ProccessingDate', 'LastCheckDate', 'Comment', 'Reason', 'FamilyBasePart', 'OtherSource', 'OfflineSource', 'OtherRevisionID', 'WebExtractorPart', 'SourceName', 'Distributer', 'SourceTypeDetail', 'MaskID', 'LCCode', 'LCCodeNew', 'LastKnown-date', 'Cs Status', 'LcCustomer', 'CSCount', 'WorkedBy', 'HistoryStatus', 'Family-ZLC', 'Mask LC', 'CreatedBy', 'CreatedDate', 'ModifiedBy', 'ModifiedDate', 'FamilyName', 'OnlineURL', 'LocalURL', 'ProductName', 'Part Mask', 'PartCategory', 'PartStatus', 'PartCreatedDate', 'Common Signature', 'Part Signature', 'DatasheetOnline', 'DatasheetLocal', 'Status']
+
 
 def norm_key(val):
     if val is None:
@@ -67,6 +69,89 @@ def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
     return new_header, new_rows
 
 
+def build_header_index_map(header):
+    idx_map = {}
+    for i, h in enumerate(header):
+        name = "" if h is None else str(h).strip()
+        if name and name not in idx_map:
+            idx_map[name] = i
+        base = name.split(".")[0] if "." in name else name
+        if base and base not in idx_map:
+            idx_map[base] = i
+    return idx_map
+
+
+def map_back_row_to_book6(prev_row, prev_idx_map, target_len):
+    """
+    صفوف Back: تُنقل بياناتها من ملف الأسبوع الماضي في أماكنها المطابقة لـ Book6،
+    مع تثبيت Flag = "Back" في العمود J (index 9).
+    """
+    out = [""] * target_len
+    for t_idx, t_name in enumerate(BOOK6_TEMPLATE_HEADERS):
+        if t_idx >= target_len:
+            break
+        key = "" if t_name is None else str(t_name).strip()
+        base = key.split(".")[0] if "." in key else key
+        s_idx = prev_idx_map.get(key, prev_idx_map.get(base, -1))
+        if 0 <= s_idx < len(prev_row):
+            out[t_idx] = prev_row[s_idx]
+    if target_len > 38 and not out[38]:
+        out[38] = out[37]
+    if target_len > 9:
+        out[9] = "Back"
+    return out
+
+
+def map_new_row_to_book6(curr_row, curr_idx_map, master_row, master_idx_map, target_len):
+    """
+    صفوف New:
+    - الأجزاء الأساسية (A..X) تبقى من صف الأسبوع الحالي مع تثبيت Flag = "New" في J (index 9).
+    - من أول العمود Y (index 24) حتى نهاية الملف: تُوضع بيانات الماستر كاملة في أماكنها
+      بعد تكرار OnlineSource بجواره (AL=37 و AM=38 بنفس الاسم والمحتوى).
+    """
+    out = [""] * target_len
+
+    # نسخ الأعمدة الأساسية A..X (0..23) من ملف الأسبوع الحالي
+    for t_idx in range(min(24, target_len)):
+        t_name = BOOK6_TEMPLATE_HEADERS[t_idx]
+        key = "" if t_name is None else str(t_name).strip()
+        base = key.split(".")[0] if "." in key else key
+        s_idx = curr_idx_map.get(key, curr_idx_map.get(base, -1))
+        if 0 <= s_idx < len(curr_row):
+            out[t_idx] = curr_row[s_idx]
+
+    if target_len > 9:
+        out[9] = "New"
+
+    # من أول عمود Y (index 24) حتى النهاية: تعبئة بيانات الماستر
+    if master_row is not None and master_idx_map:
+        for t_idx in range(24, target_len):
+            t_name = BOOK6_TEMPLATE_HEADERS[t_idx]
+            key = "" if t_name is None else str(t_name).strip()
+            base = key.split(".")[0] if "." in key else key
+            s_idx = master_idx_map.get(key, master_idx_map.get(base, -1))
+            if 0 <= s_idx < len(master_row):
+                out[t_idx] = master_row[s_idx]
+
+        # ضمان تكرار OnlineSource في AL (37) و AM (38) بنفس المحتوى
+        os_idx = master_idx_map.get("OnlineSource", -1)
+        os_val = master_row[os_idx] if (0 <= os_idx < len(master_row)) else ""
+        if target_len > 38:
+            out[37] = os_val
+            out[38] = os_val
+    else:
+        # احتياط لو لم يكن هناك ملف ماستر أو لم يُعثر على PartID
+        for t_idx in range(24, target_len):
+            t_name = BOOK6_TEMPLATE_HEADERS[t_idx]
+            key = "" if t_name is None else str(t_name).strip()
+            base = key.split(".")[0] if "." in key else key
+            s_idx = curr_idx_map.get(key, curr_idx_map.get(base, -1))
+            if 0 <= s_idx < len(curr_row):
+                out[t_idx] = curr_row[s_idx]
+
+    return out
+
+
 def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done_cb):
     try:
         log_cb("بدء قراءة ملف الأسبوع الماضي...")
@@ -78,6 +163,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         if "PartID" not in prev_header:
             raise ValueError("عمود PartID غير موجود في ملف الأسبوع الماضي.")
         prev_pid_idx = prev_header.index("PartID")
+        prev_idx_map = build_header_index_map(prev_header)
 
         prev_map = {}
         for r in prev_rows[1:]:
@@ -92,6 +178,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
 
         master_map = {}
         master_header = []
+        master_idx_map = {}
         if master_path:
             log_cb("بدء قراءة ملف الماستر (LCMasterInput)...")
             master_rows = read_sheet_rows(master_path, log_cb, "الماستر")
@@ -101,10 +188,10 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
             if "PartID" not in master_header:
                 raise ValueError("عمود PartID غير موجود في ملف الماستر.")
 
-            # تكرار عمود OnlineSource في مكانه بجواره داخل ملف الماستر قبل الدمج
             m_data_rows = master_rows[1:]
             master_header, m_data_rows = duplicate_column_adjacent(master_header, m_data_rows, "OnlineSource")
             m_pid_idx = master_header.index("PartID")
+            master_idx_map = build_header_index_map(master_header)
 
             for r in m_data_rows:
                 if not r:
@@ -125,21 +212,10 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         if "PartID" not in curr_header:
             raise ValueError("عمود PartID غير موجود في ملف الأسبوع الحالي.")
         curr_pid_idx = curr_header.index("PartID")
+        curr_idx_map = build_header_index_map(curr_header)
 
-        # الهيدر النهائي: يبدأ بهيدر الماستر (بعد تكرار OnlineSource بجواره) ليطابق بيانات New،
-        # مع ضمان وجود عمود Flag في العمود J (index 9)
-        if master_path and master_header:
-            out_header = list(master_header)
-            if len(out_header) < max(len(prev_header), 10):
-                out_header.extend([""] * (max(len(prev_header), 10) - len(out_header)))
-            out_header[9] = "Flag"
-        else:
-            base_len = max(len(curr_header), len(prev_header), 10)
-            out_header = curr_header + [""] * (base_len - len(curr_header))
-            out_header[9] = "Flag"
-
+        out_header = list(BOOK6_TEMPLATE_HEADERS)
         target_len = len(out_header)
-        prev_len = max(len(prev_header), 10)
 
         matched_count = 0
         new_count = 0
@@ -150,33 +226,17 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
             nonlocal matched_count, new_count, master_matched
             pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
 
-            # 1) Back: البيانات كاملة من ملف الأسبوع الماضي
+            # 1) Back: من ملف الأسبوع الماضي
             if pid and pid in prev_map:
-                row_out = list(prev_map[pid])
-                if len(row_out) < prev_len:
-                    row_out.extend([""] * (prev_len - len(row_out)))
-                if len(row_out) < target_len:
-                    row_out.extend([""] * (target_len - len(row_out)))
-                row_out[9] = "Back"
                 matched_count += 1
-                return row_out[:target_len]
+                return map_back_row_to_book6(prev_map[pid], prev_idx_map, target_len)
 
-            # 2) New: البيانات كاملة من ملف الماستر (بعد تكرار OnlineSource بجواره)
+            # 2) New: بيانات الماستر تبدأ من العمود Y (index 24)
             new_count += 1
-            if master_path and pid in master_map:
-                row_out = list(master_map[pid])
-                if len(row_out) < target_len:
-                    row_out.extend([""] * (target_len - len(row_out)))
-                row_out[9] = "New"
+            m_row = master_map.get(pid) if (master_path and pid) else None
+            if m_row is not None:
                 master_matched += 1
-                return row_out[:target_len]
-
-            # احتياط في حال عدم وجود PartID في الماستر أو عدم رفع ملف الماستر
-            row_out = list(r)
-            if len(row_out) < target_len:
-                row_out.extend([""] * (target_len - len(row_out)))
-            row_out[9] = "New"
-            return row_out[:target_len]
+            return map_new_row_to_book6(r, curr_idx_map, m_row, master_idx_map, target_len)
 
         out_ext = os.path.splitext(out_path)[1].lower()
         if out_ext == ".txt":
@@ -206,7 +266,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         summary = (
             f"اكتمل الدمج بنجاح!\n"
             f"الإجمالي: {matched_count + new_count:,} | "
-            f"Back (من الأسبوع الماضي): {matched_count:,} | "
+            f"Back: {matched_count:,} | "
             f"New: {new_count:,} (من الماستر: {master_matched:,})"
         )
         log_cb(summary.replace("\n", " | "))
@@ -231,7 +291,7 @@ class App(tk.Tk):
         pad = {"padx": 14, "pady": 6}
         tk.Label(
             self,
-            text="دمج تقارير الأسبوع (Back من الماضي | New من الماستر بعد تكرار OnlineSource)",
+            text="دمج تقارير الأسبوع (هيدر Book6 + New من الماستر بدءًا من العمود Y)",
             font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
