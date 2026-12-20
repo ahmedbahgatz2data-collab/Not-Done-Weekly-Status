@@ -35,7 +35,6 @@ def read_sheet_rows(path, progress_cb=None, label=""):
             progress_cb(f"{label}: تم تحميل {len(raw):,} صف من {sheet_name}")
         return [list(r) for r in raw]
 
-    # .xlsx / .xlsm
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     ws = wb.active
     rows = []
@@ -80,7 +79,6 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
             raise ValueError("عمود PartID غير موجود في ملف الأسبوع الحالي.")
         curr_pid_idx = curr_header.index("PartID")
 
-        # ضمان وجود الأعمدة حتى العمود J (index 9) وعنوان Flag
         target_len = max(len(curr_header), len(prev_header), 10)
         out_header = curr_header + [""] * (target_len - len(curr_header))
         out_header[9] = "Flag"
@@ -144,7 +142,7 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
         summary = (
             f"اكتمل الدمج بنجاح!\n"
             f"الإجمالي: {matched_count + new_week_count:,} | "
-            f"Back (منقول من الأسبوع الماضي): {matched_count:,} | "
+            f"Back: {matched_count:,} | "
             f"New week: {new_week_count:,}"
         )
         log_cb(summary.replace("\n", " | "))
