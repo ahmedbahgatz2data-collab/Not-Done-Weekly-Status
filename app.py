@@ -48,7 +48,8 @@ def read_sheet_rows(path, progress_cb=None, label=""):
 
 def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
     """
-    إضافة عمود مجاور بنفس الاسم ونفس المحتوى لكل صف (بدون حذف أي صف أو تكرار).
+    تكرار عمود OnlineSource بجواره مباشرة في ملف الماستر بنفس الاسم والمحتوى
+    (بدون حذف أي صف أو نقل العمود إلى نهاية الملف).
     """
     if col_name not in header:
         return header, rows
@@ -100,7 +101,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
             if "PartID" not in master_header:
                 raise ValueError("عمود PartID غير موجود في ملف الماستر.")
 
-            # تكرار عمود OnlineSource بجواره بنفس الاسم والمحتوى (بدون حذف أي صف)
+            # تكرار عمود OnlineSource في مكانه بجواره داخل ملف الماستر قبل الدمج
             m_data_rows = master_rows[1:]
             master_header, m_data_rows = duplicate_column_adjacent(master_header, m_data_rows, "OnlineSource")
             m_pid_idx = master_header.index("PartID")
@@ -113,10 +114,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
                     master_map[pid] = r
 
             del master_rows, m_data_rows
-            log_cb(
-                f"تمت فهرسة {len(master_map):,} سجل من الماستر "
-                f"(مع تكرار عمود OnlineSource بجواره بنفس الاسم والمحتوى)."
-            )
+            log_cb(f"تمت فهرسة {len(master_map):,} سجل من الماستر بعد تكرار OnlineSource بجواره.")
 
         log_cb("بدء قراءة ملف الأسبوع الحالي...")
         curr_rows = read_sheet_rows(curr_path, log_cb, "الأسبوع الحالي")
@@ -128,63 +126,56 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
             raise ValueError("عمود PartID غير موجود في ملف الأسبوع الحالي.")
         curr_pid_idx = curr_header.index("PartID")
 
-        m_zlc = master_header.index("ZLC") if "ZLC" in master_header else -1
-        m_comp_lc = master_header.index("CompanyLC") if "CompanyLC" in master_header else -1
-        m_os_idx = master_header.index("OnlineSource") if "OnlineSource" in master_header else -1
-        m_os_dup_idx = (
-            m_os_idx + 1
-            if (m_os_idx >= 0 and m_os_idx + 1 < len(master_header) and master_header[m_os_idx + 1] == "OnlineSource")
-            else m_os_idx
-        )
-        m_status = master_header.index("Status") if "Status" in master_header else -1
+        # الهيدر النهائي: يبدأ بهيدر الماستر (بعد تكرار OnlineSource بجواره) ليطابق بيانات New،
+        # مع ضمان وجود عمود Flag في العمود J (index 9)
+        if master_path and master_header:
+            out_header = list(master_header)
+            if len(out_header) < max(len(prev_header), 10):
+                out_header.extend([""] * (max(len(prev_header), 10) - len(out_header)))
+            out_header[9] = "Flag"
+        else:
+            base_len = max(len(curr_header), len(prev_header), 10)
+            out_header = curr_header + [""] * (base_len - len(curr_header))
+            out_header[9] = "Flag"
 
-        base_len = max(len(curr_header), len(prev_header), 10)
-        extra_headers = (
-            ["Master_ZLC", "Master_CompanyLC", "Master_Status", "OnlineSource", "OnlineSource"]
-            if master_path
-            else []
-        )
-        target_len = base_len + len(extra_headers)
-        out_header = curr_header + [""] * (base_len - len(curr_header))
-        out_header[9] = "Flag"
-        out_header.extend(extra_headers)
+        target_len = len(out_header)
+        prev_len = max(len(prev_header), 10)
 
         matched_count = 0
         new_count = 0
-        master_enriched = 0
+        master_matched = 0
         total = max(len(curr_rows) - 1, 1)
 
         def build_row(r):
-            nonlocal matched_count, new_count, master_enriched
+            nonlocal matched_count, new_count, master_matched
             pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
+
+            # 1) Back: البيانات كاملة من ملف الأسبوع الماضي
             if pid and pid in prev_map:
                 row_out = list(prev_map[pid])
-                if len(row_out) < base_len:
-                    row_out.extend([""] * (base_len - len(row_out)))
+                if len(row_out) < prev_len:
+                    row_out.extend([""] * (prev_len - len(row_out)))
+                if len(row_out) < target_len:
+                    row_out.extend([""] * (target_len - len(row_out)))
                 row_out[9] = "Back"
                 matched_count += 1
-                if master_path:
-                    row_out.extend(["", "", "", "", ""])
                 return row_out[:target_len]
 
-            row_out = list(r)
-            if len(row_out) < base_len:
-                row_out.extend([""] * (base_len - len(row_out)))
-            row_out[9] = "New"
+            # 2) New: البيانات كاملة من ملف الماستر (بعد تكرار OnlineSource بجواره)
             new_count += 1
-
             if master_path and pid in master_map:
-                m_row = master_map[pid]
-                master_enriched += 1
-                zlc_val = m_row[m_zlc] if 0 <= m_zlc < len(m_row) else ""
-                comp_lc_val = m_row[m_comp_lc] if 0 <= m_comp_lc < len(m_row) else ""
-                status_val = m_row[m_status] if 0 <= m_status < len(m_row) else ""
-                os_val_1 = m_row[m_os_idx] if 0 <= m_os_idx < len(m_row) else ""
-                os_val_2 = m_row[m_os_dup_idx] if 0 <= m_os_dup_idx < len(m_row) else os_val_1
-                row_out.extend([zlc_val, comp_lc_val, status_val, os_val_1, os_val_2])
-            elif master_path:
-                row_out.extend(["", "", "", "", ""])
+                row_out = list(master_map[pid])
+                if len(row_out) < target_len:
+                    row_out.extend([""] * (target_len - len(row_out)))
+                row_out[9] = "New"
+                master_matched += 1
+                return row_out[:target_len]
 
+            # احتياط في حال عدم وجود PartID في الماستر أو عدم رفع ملف الماستر
+            row_out = list(r)
+            if len(row_out) < target_len:
+                row_out.extend([""] * (target_len - len(row_out)))
+            row_out[9] = "New"
             return row_out[:target_len]
 
         out_ext = os.path.splitext(out_path)[1].lower()
@@ -200,7 +191,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         else:
             wb_out = openpyxl.Workbook(write_only=True)
             ws_out = wb_out.create_sheet(title="Sheet1")
-            ws_out.append(out_header[:target_len])
+            ws_out.append(out_header)
 
             for idx, r in enumerate(curr_rows[1:], start=1):
                 ws_out.append(build_row(r))
@@ -215,9 +206,8 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         summary = (
             f"اكتمل الدمج بنجاح!\n"
             f"الإجمالي: {matched_count + new_count:,} | "
-            f"Back: {matched_count:,} | "
-            f"New: {new_count:,} | "
-            f"مُثرى من الماستر: {master_enriched:,}"
+            f"Back (من الأسبوع الماضي): {matched_count:,} | "
+            f"New: {new_count:,} (من الماستر: {master_matched:,})"
         )
         log_cb(summary.replace("\n", " | "))
         done_cb(True, summary)
@@ -241,7 +231,7 @@ class App(tk.Tk):
         pad = {"padx": 14, "pady": 6}
         tk.Label(
             self,
-            text="دمج تقارير الأسبوع (PartID + Flag: Back/New + تكرار عمود OnlineSource)",
+            text="دمج تقارير الأسبوع (Back من الماضي | New من الماستر بعد تكرار OnlineSource)",
             font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
@@ -249,7 +239,7 @@ class App(tk.Tk):
 
         self._file_row("ملف الأسبوع الماضي (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
         self._file_row("ملف الأسبوع الحالي (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
-        self._file_row("ملف الماستر للـ New (اختياري - .xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
+        self._file_row("ملف الماستر للـ New (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
         self._file_row("ملف الإخراج (.xlsx أو .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
 
         self.run_btn = tk.Button(
