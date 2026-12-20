@@ -46,7 +46,27 @@ def read_sheet_rows(path, progress_cb=None, label=""):
     return rows
 
 
-def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
+def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
+    """
+    إضافة عمود مجاور بنفس الاسم ونفس المحتوى لكل صف (بدون حذف أي صف أو تكرار).
+    """
+    if col_name not in header:
+        return header, rows
+    idx = header.index(col_name)
+    new_header = list(header)
+    new_header.insert(idx + 1, header[idx])
+
+    new_rows = []
+    for r in rows:
+        row_copy = list(r)
+        if len(row_copy) <= idx:
+            row_copy.extend([""] * (idx + 1 - len(row_copy)))
+        row_copy.insert(idx + 1, row_copy[idx])
+        new_rows.append(row_copy)
+    return new_header, new_rows
+
+
+def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done_cb):
     try:
         log_cb("بدء قراءة ملف الأسبوع الماضي...")
         prev_rows = read_sheet_rows(prev_path, log_cb, "الأسبوع الماضي")
@@ -69,6 +89,35 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
         del prev_rows
         log_cb(f"تمت فهرسة {len(prev_map):,} سجل فريد من الأسبوع الماضي.")
 
+        master_map = {}
+        master_header = []
+        if master_path:
+            log_cb("بدء قراءة ملف الماستر (LCMasterInput)...")
+            master_rows = read_sheet_rows(master_path, log_cb, "الماستر")
+            if not master_rows:
+                raise ValueError("ملف الماستر فارغ.")
+            master_header = [str(h).strip() if h is not None else "" for h in master_rows[0]]
+            if "PartID" not in master_header:
+                raise ValueError("عمود PartID غير موجود في ملف الماستر.")
+
+            # تكرار عمود OnlineSource بجواره بنفس الاسم والمحتوى (بدون حذف أي صف)
+            m_data_rows = master_rows[1:]
+            master_header, m_data_rows = duplicate_column_adjacent(master_header, m_data_rows, "OnlineSource")
+            m_pid_idx = master_header.index("PartID")
+
+            for r in m_data_rows:
+                if not r:
+                    continue
+                pid = norm_key(r[m_pid_idx] if m_pid_idx < len(r) else "")
+                if pid and pid not in master_map:
+                    master_map[pid] = r
+
+            del master_rows, m_data_rows
+            log_cb(
+                f"تمت فهرسة {len(master_map):,} سجل من الماستر "
+                f"(مع تكرار عمود OnlineSource بجواره بنفس الاسم والمحتوى)."
+            )
+
         log_cb("بدء قراءة ملف الأسبوع الحالي...")
         curr_rows = read_sheet_rows(curr_path, log_cb, "الأسبوع الحالي")
         if not curr_rows:
@@ -79,34 +128,72 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
             raise ValueError("عمود PartID غير موجود في ملف الأسبوع الحالي.")
         curr_pid_idx = curr_header.index("PartID")
 
-        target_len = max(len(curr_header), len(prev_header), 10)
-        out_header = curr_header + [""] * (target_len - len(curr_header))
+        m_zlc = master_header.index("ZLC") if "ZLC" in master_header else -1
+        m_comp_lc = master_header.index("CompanyLC") if "CompanyLC" in master_header else -1
+        m_os_idx = master_header.index("OnlineSource") if "OnlineSource" in master_header else -1
+        m_os_dup_idx = (
+            m_os_idx + 1
+            if (m_os_idx >= 0 and m_os_idx + 1 < len(master_header) and master_header[m_os_idx + 1] == "OnlineSource")
+            else m_os_idx
+        )
+        m_status = master_header.index("Status") if "Status" in master_header else -1
+
+        base_len = max(len(curr_header), len(prev_header), 10)
+        extra_headers = (
+            ["Master_ZLC", "Master_CompanyLC", "Master_Status", "OnlineSource", "OnlineSource"]
+            if master_path
+            else []
+        )
+        target_len = base_len + len(extra_headers)
+        out_header = curr_header + [""] * (base_len - len(curr_header))
         out_header[9] = "Flag"
+        out_header.extend(extra_headers)
 
         matched_count = 0
-        new_week_count = 0
+        new_count = 0
+        master_enriched = 0
         total = max(len(curr_rows) - 1, 1)
+
+        def build_row(r):
+            nonlocal matched_count, new_count, master_enriched
+            pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
+            if pid and pid in prev_map:
+                row_out = list(prev_map[pid])
+                if len(row_out) < base_len:
+                    row_out.extend([""] * (base_len - len(row_out)))
+                row_out[9] = "Back"
+                matched_count += 1
+                if master_path:
+                    row_out.extend(["", "", "", "", ""])
+                return row_out[:target_len]
+
+            row_out = list(r)
+            if len(row_out) < base_len:
+                row_out.extend([""] * (base_len - len(row_out)))
+            row_out[9] = "New"
+            new_count += 1
+
+            if master_path and pid in master_map:
+                m_row = master_map[pid]
+                master_enriched += 1
+                zlc_val = m_row[m_zlc] if 0 <= m_zlc < len(m_row) else ""
+                comp_lc_val = m_row[m_comp_lc] if 0 <= m_comp_lc < len(m_row) else ""
+                status_val = m_row[m_status] if 0 <= m_status < len(m_row) else ""
+                os_val_1 = m_row[m_os_idx] if 0 <= m_os_idx < len(m_row) else ""
+                os_val_2 = m_row[m_os_dup_idx] if 0 <= m_os_dup_idx < len(m_row) else os_val_1
+                row_out.extend([zlc_val, comp_lc_val, status_val, os_val_1, os_val_2])
+            elif master_path:
+                row_out.extend(["", "", "", "", ""])
+
+            return row_out[:target_len]
 
         out_ext = os.path.splitext(out_path)[1].lower()
         if out_ext == ".txt":
             with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
                 f.write("\t".join("" if v is None else str(v) for v in out_header) + "\n")
                 for idx, r in enumerate(curr_rows[1:], start=1):
-                    pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
-                    if pid and pid in prev_map:
-                        row_out = list(prev_map[pid])
-                        if len(row_out) < target_len:
-                            row_out.extend([""] * (target_len - len(row_out)))
-                        row_out[9] = "Back"
-                        matched_count += 1
-                    else:
-                        row_out = list(r)
-                        if len(row_out) < target_len:
-                            row_out.extend([""] * (target_len - len(row_out)))
-                        row_out[9] = "New week"
-                        new_week_count += 1
-
-                    f.write("\t".join("" if v is None else str(v) for v in row_out[:target_len]) + "\n")
+                    row_out = build_row(r)
+                    f.write("\t".join("" if v is None else str(v) for v in row_out) + "\n")
                     if idx % 10000 == 0:
                         prog_cb((idx / total) * 100)
                         log_cb(f"معالجة {idx:,} / {total:,}...")
@@ -116,21 +203,7 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
             ws_out.append(out_header[:target_len])
 
             for idx, r in enumerate(curr_rows[1:], start=1):
-                pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
-                if pid and pid in prev_map:
-                    row_out = list(prev_map[pid])
-                    if len(row_out) < target_len:
-                        row_out.extend([""] * (target_len - len(row_out)))
-                    row_out[9] = "Back"
-                    matched_count += 1
-                else:
-                    row_out = list(r)
-                    if len(row_out) < target_len:
-                        row_out.extend([""] * (target_len - len(row_out)))
-                    row_out[9] = "New week"
-                    new_week_count += 1
-
-                ws_out.append(row_out[:target_len])
+                ws_out.append(build_row(r))
                 if idx % 10000 == 0:
                     prog_cb((idx / total) * 100)
                     log_cb(f"معالجة {idx:,} / {total:,}...")
@@ -141,9 +214,10 @@ def run_merge(prev_path, curr_path, out_path, log_cb, prog_cb, done_cb):
         prog_cb(100)
         summary = (
             f"اكتمل الدمج بنجاح!\n"
-            f"الإجمالي: {matched_count + new_week_count:,} | "
+            f"الإجمالي: {matched_count + new_count:,} | "
             f"Back: {matched_count:,} | "
-            f"New week: {new_week_count:,}"
+            f"New: {new_count:,} | "
+            f"مُثرى من الماستر: {master_enriched:,}"
         )
         log_cb(summary.replace("\n", " | "))
         done_cb(True, summary)
@@ -156,24 +230,26 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Weekly Report Merger — Eng. Ahmed Bahgat")
-        self.geometry("720x460")
+        self.geometry("760x540")
         self.configure(bg="#F8FAFC")
 
         self.prev_var = tk.StringVar()
         self.curr_var = tk.StringVar()
+        self.master_var = tk.StringVar()
         self.out_var = tk.StringVar()
 
         pad = {"padx": 14, "pady": 6}
         tk.Label(
             self,
-            text="دمج تقارير الأسبوع (مطابقة PartID + عمود Flag في J)",
-            font=("Segoe UI", 13, "bold"),
+            text="دمج تقارير الأسبوع (PartID + Flag: Back/New + تكرار عمود OnlineSource)",
+            font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
         ).pack(pady=(14, 8))
 
         self._file_row("ملف الأسبوع الماضي (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
         self._file_row("ملف الأسبوع الحالي (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
+        self._file_row("ملف الماستر للـ New (اختياري - .xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
         self._file_row("ملف الإخراج (.xlsx أو .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
 
         self.run_btn = tk.Button(
@@ -217,6 +293,11 @@ class App(tk.Tk):
                 base = os.path.splitext(p)[0]
                 self.out_var.set(f"{base}_Merged.xlsx")
 
+    def _pick_master(self):
+        p = filedialog.askopenfilename(filetypes=[("Master Excel/Text", "*.xlsx *.xlsb *.csv *.txt"), ("All", "*.*")])
+        if p:
+            self.master_var.set(p)
+
     def _pick_out(self):
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx"), ("Tab-Delimited TXT", "*.txt")])
         if p:
@@ -243,7 +324,10 @@ class App(tk.Tk):
         self.after(0, _ui)
 
     def _start(self):
-        prev_p, curr_p, out_p = self.prev_var.get().strip(), self.curr_var.get().strip(), self.out_var.get().strip()
+        prev_p = self.prev_var.get().strip()
+        curr_p = self.curr_var.get().strip()
+        master_p = self.master_var.get().strip()
+        out_p = self.out_var.get().strip()
         if not prev_p or not curr_p or not out_p:
             messagebox.showwarning("تنبيه", "اختر ملف الأسبوع الماضي، ملف الأسبوع الحالي، ومسار الإخراج.")
             return
@@ -251,7 +335,7 @@ class App(tk.Tk):
         self.prog.configure(value=0)
         threading.Thread(
             target=run_merge,
-            args=(prev_p, curr_p, out_p, self._append_log, self._set_prog, self._done),
+            args=(prev_p, curr_p, master_p, out_p, self._append_log, self._set_prog, self._done),
             daemon=True,
         ).start()
 
