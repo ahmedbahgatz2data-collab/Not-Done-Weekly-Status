@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -30,8 +33,16 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed --name Weekly_Report_Merger app.py
 
-      - name: Create GitHub Release and upload EXE
+      - name: Upload EXE artifact (always available)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Weekly_Report_Merger-exe
+          path: dist/Weekly_Report_Merger.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/Weekly_Report_Merger.exe
+          generate_release_notes: true
