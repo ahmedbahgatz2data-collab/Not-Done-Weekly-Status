@@ -48,6 +48,10 @@ ZCOMP_COL_IDX = 26     # Column AA (ZCompanyName)
 LATEST_COMP_IDX = 27   # Column AB (LatestCompany)
 BOOK6_ONLINE_IDX_1 = 37  # AL
 BOOK6_ONLINE_IDX_2 = 38  # AM
+FINAL_STATUS_1_IDX = 19    # Column T
+FINAL_COMMENT_1_IDX = 20   # Column U
+FINAL_STATUS_2_IDX = 21    # Column V
+FINAL_COMMENT_2_IDX = 22   # Column W
 
 DATE_COLUMNS_NORMALIZED = {
     "lasttimebuydate",
@@ -537,7 +541,14 @@ def compute_summary_rows(rows, report_date=None):
         for b in buckets
     }
 
+    excluded_done = 0
     for r in rows:
+        # Exclude rows where Status (col O, idx 14) is Done from Summary
+        status_cf = str(r[STATUS_COL_IDX]).strip().casefold() if len(r) > STATUS_COL_IDX and r[STATUS_COL_IDX] is not None else ""
+        if status_cf == "done":
+            excluded_done += 1
+            continue
+
         # SourceType bucket (col AJ, idx 35)
         st_raw = str(r[SOURCE_TYPE_IDX]).strip() if len(r) > SOURCE_TYPE_IDX and r[SOURCE_TYPE_IDX] is not None else ""
         st_cf = st_raw.casefold()
@@ -599,7 +610,92 @@ def compute_summary_rows(rows, report_date=None):
         gt_pb,
         gt_pn,
     ])
-    return summary_rows
+    return summary_rows, excluded_done
+
+
+
+
+def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_cb=None):
+    """
+    1. Moves Columns V & W (Final Status / Comment) into Columns T & U (idx 19, 20).
+    2. Reads first sheet of Sourcing Status workbook (like CS_Run_13_DEC.xlsx),
+       matches by PartID, and writes its last two columns into V & W (idx 21, 22).
+    """
+    if not rows:
+        return rows
+
+    # Step 1: Shift V, W -> T, U
+    shifted = 0
+    for r in rows:
+        if len(r) <= FINAL_COMMENT_2_IDX:
+            continue
+        v_val = r[FINAL_STATUS_2_IDX]
+        w_val = r[FINAL_COMMENT_2_IDX]
+        if v_val != "" or w_val != "":
+            r[FINAL_STATUS_1_IDX] = v_val
+            r[FINAL_COMMENT_1_IDX] = w_val
+            shifted += 1
+    if log_cb:
+        log_cb(f"Shifted V,W -> T,U on {shifted:,} rows.")
+
+    if not sourcing_path:
+        return rows
+
+    t0 = time.perf_counter()
+    s_rows = read_sheet_rows_fast(sourcing_path, sheet_name=None, log_cb=log_cb, label="Sourcing Status")
+    if not s_rows:
+        return rows
+
+    s_header = [str(h).strip() if h is not None else "" for h in s_rows[0]]
+    pid_idx = 0
+    for idx, h in enumerate(s_header):
+        if h.lower() == "partid":
+            pid_idx = idx
+            break
+
+    ncols = len(s_header)
+    if ncols < 2:
+        if log_cb:
+            log_cb("Sourcing Status warning: fewer than 2 columns found.")
+        return rows
+    val_col_1 = ncols - 2
+    val_col_2 = ncols - 1
+
+    s_map = {}
+    for r in s_rows[1:]:
+        if not r or pid_idx >= len(r):
+            continue
+        k = norm_key(r[pid_idx])
+        if k and k not in s_map:
+            c1 = preserve_raw_value(r[val_col_1]) if val_col_1 < len(r) else ""
+            c2 = preserve_raw_value(r[val_col_2]) if val_col_2 < len(r) else ""
+            s_map[k] = (c1, c2)
+    del s_rows
+
+    pid_col_book6 = 5  # Column F (PartID)
+    hits = 0
+    for r in rows:
+        pid = norm_key(r[pid_col_book6] if pid_col_book6 < len(r) else "")
+        entry = s_map.get(pid)
+        if entry is None:
+            continue
+        c1, c2 = entry
+        updated_row = False
+        if c1 != "" and (mode == "overwrite" or r[FINAL_STATUS_2_IDX] == ""):
+            r[FINAL_STATUS_2_IDX] = c1
+            updated_row = True
+        if c2 != "" and (mode == "overwrite" or r[FINAL_COMMENT_2_IDX] == ""):
+            r[FINAL_COMMENT_2_IDX] = c2
+            updated_row = True
+        if updated_row:
+            hits += 1
+
+    if log_cb:
+        log_cb(
+            f"Sourcing Status applied ({mode}) from cols '{s_header[val_col_1]}', '{s_header[val_col_2]}' -> V,W: "
+            f"{hits:,} rows updated in {time.perf_counter() - t0:.2f}s."
+        )
+    return rows
 
 
 def apply_status_rules(rows, log_cb=None):
@@ -834,6 +930,8 @@ def run_pipeline(
     master_path,
     tool_mapping_path,
     tool_mapping_mode,
+    sourcing_path,
+    sourcing_mode,
     out_xlsx_path,
     extra_specs,
     save_parquet_cache,
@@ -933,6 +1031,9 @@ def run_pipeline(
 
         if tool_mapping_path:
             out_rows = apply_tool_mapping_workbook(out_rows, tool_mapping_path, mode=tool_mapping_mode, log_cb=log_cb)
+        prog_cb(65)
+
+        out_rows = apply_sourcing_status_workbook(out_rows, sourcing_path, mode=sourcing_mode, log_cb=log_cb)
         prog_cb(68)
 
         if extra_specs:
@@ -952,10 +1053,10 @@ def run_pipeline(
                 f.write("\n".join(missing_master_pids))
             log_cb(f"Missing in Master: {len(missing_master_pids):,} (saved: {miss_path})")
 
-        summary_rows = compute_summary_rows(out_rows)
+        summary_rows, excluded_done = compute_summary_rows(out_rows)
         gt = summary_rows[-1]
         log_cb(
-            f"Summary -> Total={gt[2]:,} (BACK={gt[3]:,}, New={gt[4]:,}) | "
+            f"Summary (excl. Done={excluded_done:,}) -> Total={gt[2]:,} (BACK={gt[3]:,}, New={gt[4]:,}) | "
             f"Pri={gt[5]:,} (BACK={gt[6]:,}, New={gt[7]:,})"
         )
 
@@ -990,7 +1091,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v13 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v15 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -1000,6 +1101,8 @@ class App(tk.Tk):
         self.master_var = tk.StringVar()
         self.tool_map_var = tk.StringVar()
         self.tool_mode_var = tk.StringVar(value="fill_blanks")
+        self.sourcing_var = tk.StringVar()
+        self.sourcing_mode_var = tk.StringVar(value="fill_blanks")
         self.out_var = tk.StringVar()
         self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
         self.cache_var = tk.BooleanVar(value=bool(HAS_PYARROW))
@@ -1015,7 +1118,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v13 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v15 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1103,12 +1206,18 @@ class App(tk.Tk):
             ),
             (
                 2, 0,
+                "Sourcing Status Workbook (.xlsx)",
+                "Shifts V,W -> T,U; matches PartID -> last 2 cols to V,W",
+                self.sourcing_var, self._pick_sourcing, False, "#7C3AED",
+            ),
+            (
+                2, 1,
                 "Export New Only Output",
                 "Saves New rows + *_PartIDs.txt before DB pull",
                 self.new_out_var, self._pick_new_out, True, "#0D9488",
             ),
             (
-                2, 1,
+                3, 0,
                 "Final Single Output (.xlsx)",
                 "Direct Book6 XLSX with 11 formatted date columns",
                 self.out_var, self._pick_out, True, "#1D4ED8",
@@ -1198,7 +1307,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v13", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v15", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
@@ -1290,6 +1399,11 @@ class App(tk.Tk):
         if p:
             self.tool_map_var.set(p)
 
+    def _pick_sourcing(self):
+        p = filedialog.askopenfilename(filetypes=[("Excel Workbook", "*.xlsx *.xlsb *.xlsm"), ("All Files", "*.*")])
+        if p:
+            self.sourcing_var.set(p)
+
     def _pick_out(self):
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx")])
         if p:
@@ -1373,6 +1487,7 @@ class App(tk.Tk):
         curr_p = self.curr_var.get().strip()
         master_p = self.master_var.get().strip()
         tool_map_p = self.tool_map_var.get().strip()
+        sourcing_p = self.sourcing_var.get().strip()
         out_p = self.out_var.get().strip()
         if not prev_p or not curr_p or not out_p:
             messagebox.showwarning("Missing Files", "Please select Last Week, Current Week, and Output XLSX path.")
@@ -1387,6 +1502,8 @@ class App(tk.Tk):
                 master_p,
                 tool_map_p,
                 self.tool_mode_var.get(),
+                sourcing_p,
+                self.sourcing_mode_var.get(),
                 out_p,
                 list(self.extra_specs),
                 self.cache_var.get(),
