@@ -2,6 +2,7 @@ import os
 import re
 import math
 import time
+import datetime
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -35,16 +36,104 @@ BOOK6_TEMPLATE_HEADERS = [
 TARGET_LEN = len(BOOK6_TEMPLATE_HEADERS)  # 80 columns (A..CB)
 MASTER_START_IDX = 24  # Column Y (PartID)
 FLAG_IDX = 9           # Column J (Flag)
+TOOL_COL_IDX = 15      # Column P (Tool)
+MAPPING_COL_IDX = 17   # Column R (Mapping)
+MODULE_COL_IDX = 18    # Column S (Module Name)
+ZCOMP_COL_IDX = 26     # Column AA (ZCompanyName)
+LATEST_COMP_IDX = 27   # Column AB (LatestCompany)
 BOOK6_ONLINE_IDX_1 = 37  # AL
 BOOK6_ONLINE_IDX_2 = 38  # AM
 
+DATE_COLUMNS_NORMALIZED = {
+    "lasttimebuydate",
+    "lastshipdate",
+    "endofsupportdate",
+    "obsolescence date",
+    "lc-change-date",
+    "proccessingdate",
+    "lastcheckdate",
+    "lastknown-date",
+    "createddate",
+    "modifieddate",
+    "partcreateddate",
+}
+DATE_COL_INDICES = {
+    i for i, h in enumerate(BOOK6_TEMPLATE_HEADERS)
+    if str(h).strip().lower() in DATE_COLUMNS_NORMALIZED
+}
+
 _INT_DOT_ZERO_RE = re.compile(r"^(-?\d+)\.0$")
+EXCEL_EPOCH = datetime.date(1899, 12, 30)
 
 
-def preserve_raw_value(val):
-    """Preserve raw value without adding or stripping trailing .0 unless it's a pure float integer."""
+def _norm_company_key(val):
     if val is None:
         return ""
+    s = str(val).strip()
+    if not s:
+        return ""
+    return re.sub(r"\s+", " ", s).casefold()
+
+
+def _parse_excel_serial_date(num):
+    if not isinstance(num, (int, float)) or isinstance(num, bool):
+        return None
+    if not math.isfinite(num):
+        return None
+    if 20000 <= num <= 60000:
+        days = int(num)
+        dt = EXCEL_EPOCH + datetime.timedelta(days=days)
+        frac = num - days
+        if frac > 0:
+            sec = int(round(frac * 86400))
+            h, rem = divmod(sec, 3600)
+            m, s = divmod(rem, 60)
+            if h < 24:
+                return datetime.datetime(dt.year, dt.month, dt.day, h, m, s)
+        return datetime.datetime(dt.year, dt.month, dt.day)
+    return None
+
+
+def parse_date_value(val):
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime.datetime):
+        return val
+    if isinstance(val, datetime.date):
+        return datetime.datetime(val.year, val.month, val.day)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return _parse_excel_serial_date(val)
+    s = str(val).strip()
+    if not s:
+        return None
+    fmts = (
+        "%Y-%m-%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d",
+        "%m/%d/%Y",
+        "%m/%d/%Y %H:%M:%S",
+        "%d/%m/%Y",
+        "%d-%b-%Y",
+    )
+    for fmt in fmts:
+        try:
+            return datetime.datetime.strptime(s[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def preserve_raw_value(val, is_date_col=False):
+    if val is None:
+        return ""
+    if is_date_col:
+        dt = parse_date_value(val)
+        if dt is not None:
+            return dt
+    if isinstance(val, datetime.datetime):
+        return val
+    if isinstance(val, datetime.date):
+        return datetime.datetime(val.year, val.month, val.day)
     if isinstance(val, bool):
         return val
     if isinstance(val, int):
@@ -59,7 +148,6 @@ def preserve_raw_value(val):
 
 
 def norm_key(val):
-    """Key normalization strictly for matching/indexing only; never mutates stored row values."""
     if val is None or val == "":
         return ""
     if isinstance(val, int):
@@ -75,10 +163,12 @@ def norm_key(val):
     return s
 
 
-def _cell_to_text_raw(val):
-    v = preserve_raw_value(val)
+def _cell_to_text_raw(val, is_date_col=False):
+    v = preserve_raw_value(val, is_date_col=is_date_col)
     if v == "":
         return ""
+    if isinstance(v, datetime.datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S") if (v.hour or v.minute or v.second) else v.strftime("%Y-%m-%d")
     if isinstance(v, str):
         m = _INT_DOT_ZERO_RE.match(v.strip())
         if m:
@@ -87,7 +177,7 @@ def _cell_to_text_raw(val):
     return str(v)
 
 
-def read_sheet_rows_fast(path, log_cb=None, label=""):
+def read_sheet_rows_fast(path, sheet_name=None, log_cb=None, label=""):
     t0 = time.perf_counter()
     ext = os.path.splitext(path)[1].lower()
 
@@ -111,22 +201,42 @@ def read_sheet_rows_fast(path, log_cb=None, label=""):
     if ext in (".xlsx", ".xlsb", ".xlsm", ".xls"):
         try:
             wb = CalamineWorkbook.from_path(path)
-            sheet_name = wb.sheet_names[0]
-            rows = wb.get_sheet_by_name(sheet_name).to_python()
+            target_sheet = sheet_name if (sheet_name and sheet_name in wb.sheet_names) else wb.sheet_names[0]
+            rows = wb.get_sheet_by_name(target_sheet).to_python()
             if log_cb:
-                log_cb(f"{label}: Loaded {len(rows):,} rows from '{sheet_name}' in {time.perf_counter() - t0:.2f}s (calamine).")
+                log_cb(f"{label}: Loaded {len(rows):,} rows from '{target_sheet}' in {time.perf_counter() - t0:.2f}s (calamine).")
             return rows
         except Exception as e:
             if log_cb:
                 log_cb(f"{label}: Calamine fallback ({e}), using openpyxl...")
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    ws = wb.active
+    ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
     rows = list(ws.iter_rows(values_only=True))
     wb.close()
     if log_cb:
         log_cb(f"{label}: Loaded {len(rows):,} rows in {time.perf_counter() - t0:.2f}s (openpyxl).")
     return rows
+
+
+def write_txt_rows(out_path, header, rows, log_cb=None):
+    t0 = time.perf_counter()
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
+        chunk = []
+        total = len(rows)
+        for idx, r in enumerate(rows, start=1):
+            vals = [_cell_to_text_raw(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES)) for c in range(len(header))]
+            chunk.append("\t".join(vals) + "\n")
+            if len(chunk) >= 5000:
+                f.writelines(chunk)
+                chunk.clear()
+        if chunk:
+            f.writelines(chunk)
+    os.replace(tmp_path, out_path)
+    if log_cb:
+        log_cb(f"Saved TXT ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s.")
 
 
 def write_parquet_rows(out_path, header, rows, log_cb=None):
@@ -147,7 +257,7 @@ def write_parquet_rows(out_path, header, rows, log_cb=None):
     for r in rows:
         for c in range(ncols):
             v = r[c] if c < len(r) else ""
-            col_arrays[c].append(_cell_to_text_raw(v))
+            col_arrays[c].append(_cell_to_text_raw(v, is_date_col=(c in DATE_COL_INDICES)))
 
     table = pa.table({safe_names[c]: pa.array(col_arrays[c], type=pa.string()) for c in range(ncols)})
     pq.write_table(table, tmp_path, compression="zstd")
@@ -179,14 +289,23 @@ def write_xlsx_single_atomic(
                 "strings_to_formulas": False,
                 "strings_to_urls": False,
                 "nan_inf_to_errors": False,
+                "default_date_format": "yyyy-mm-dd",
             },
         )
         ws = wb.add_worksheet(sheet_name)
+        date_fmt = wb.add_format({"num_format": "yyyy-mm-dd"})
         ws.write_row(0, 0, [preserve_raw_value(v) for v in header])
+
         step = 25000
         for idx, r in enumerate(rows, start=1):
-            row_vals = [preserve_raw_value(r[c] if c < len(r) else "") for c in range(len(header))]
+            row_vals = [
+                preserve_raw_value(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES))
+                for c in range(len(header))
+            ]
             ws.write_row(idx, 0, row_vals)
+            for c_idx in DATE_COL_INDICES:
+                if c_idx < len(row_vals) and isinstance(row_vals[c_idx], datetime.datetime):
+                    ws.write_datetime(idx, c_idx, row_vals[c_idx], date_fmt)
             if idx % step == 0:
                 elapsed = time.perf_counter() - t0
                 rate = idx / elapsed if elapsed > 0 else 0
@@ -208,7 +327,10 @@ def write_xlsx_single_atomic(
     ws_out.append([preserve_raw_value(v) for v in header])
     step = 25000
     for idx, r in enumerate(rows, start=1):
-        row_vals = [preserve_raw_value(r[c] if c < len(r) else "") for c in range(len(header))]
+        row_vals = [
+            preserve_raw_value(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES))
+            for c in range(len(header))
+        ]
         ws_out.append(row_vals)
         if idx % step == 0:
             if log_cb:
@@ -246,7 +368,7 @@ def build_back_row(prev_row):
     out = [""] * TARGET_LEN
     n = min(len(prev_row), TARGET_LEN)
     for i in range(n):
-        out[i] = preserve_raw_value(prev_row[i])
+        out[i] = preserve_raw_value(prev_row[i], is_date_col=(i in DATE_COL_INDICES))
     out[FLAG_IDX] = "Back"
     return out
 
@@ -255,13 +377,14 @@ def build_new_row_exact(curr_row, master_row_dup):
     out = [""] * TARGET_LEN
     lc = min(len(curr_row), MASTER_START_IDX)
     for i in range(lc):
-        out[i] = preserve_raw_value(curr_row[i])
+        out[i] = preserve_raw_value(curr_row[i], is_date_col=(i in DATE_COL_INDICES))
     out[FLAG_IDX] = "New"
 
     if master_row_dup is not None:
         max_copy = min(len(master_row_dup), TARGET_LEN - MASTER_START_IDX)
         for j in range(max_copy):
-            out[MASTER_START_IDX + j] = preserve_raw_value(master_row_dup[j])
+            t_idx = MASTER_START_IDX + j
+            out[t_idx] = preserve_raw_value(master_row_dup[j], is_date_col=(t_idx in DATE_COL_INDICES))
         if BOOK6_ONLINE_IDX_1 < TARGET_LEN and BOOK6_ONLINE_IDX_2 < TARGET_LEN:
             if out[BOOK6_ONLINE_IDX_1] != "" and out[BOOK6_ONLINE_IDX_2] == "":
                 out[BOOK6_ONLINE_IDX_2] = out[BOOK6_ONLINE_IDX_1]
@@ -270,16 +393,91 @@ def build_new_row_exact(curr_row, master_row_dup):
     return out
 
 
+def apply_tool_mapping_workbook(rows, tool_mapping_path, mode="fill_blanks", log_cb=None):
+    """
+    Applies Tool Mapping.xlsx (strict matching):
+      - Sheet 'Tool Falg': strictly matches LatestCompany -> writes Tool_Flag to Column P (Tool, idx 15).
+      - Sheet 'Mapping': strictly matches ZCompanyName -> writes Mapping to Column R (idx 17) & Module Name to Column S (idx 18).
+    """
+    if not tool_mapping_path:
+        return rows
+    t0 = time.perf_counter()
+
+    # 1. Tool Falg sheet
+    tool_map = {}
+    try:
+        t_rows = read_sheet_rows_fast(tool_mapping_path, sheet_name="Tool Falg", log_cb=log_cb, label="Tool Falg")
+        if t_rows:
+            th = [str(h).strip() if h is not None else "" for h in t_rows[0]]
+            key_idx = th.index("LatestCompany") if "LatestCompany" in th else 0
+            val_idx = th.index("Tool_Flag") if "Tool_Flag" in th else 1
+            for r in t_rows[1:]:
+                if not r or key_idx >= len(r) or val_idx >= len(r):
+                    continue
+                k = _norm_company_key(r[key_idx])
+                v = preserve_raw_value(r[val_idx])
+                if k and v != "" and k not in tool_map:
+                    tool_map[k] = v
+    except Exception as e:
+        if log_cb:
+            log_cb(f"Tool Falg warning: {e}")
+
+    # 2. Mapping sheet
+    map_dict = {}
+    try:
+        m_rows = read_sheet_rows_fast(tool_mapping_path, sheet_name="Mapping", log_cb=log_cb, label="Mapping")
+        if m_rows:
+            mh = [str(h).strip() if h is not None else "" for h in m_rows[0]]
+            key_idx = mh.index("ZCompanyName") if "ZCompanyName" in mh else 0
+            mp_idx = mh.index("Mapping") if "Mapping" in mh else 1
+            mod_idx = mh.index("Module Name") if "Module Name" in mh else 2
+            for r in m_rows[1:]:
+                if not r or key_idx >= len(r):
+                    continue
+                k = _norm_company_key(r[key_idx])
+                mp_v = preserve_raw_value(r[mp_idx]) if mp_idx < len(r) else ""
+                mod_v = preserve_raw_value(r[mod_idx]) if mod_idx < len(r) else ""
+                if k and k not in map_dict:
+                    map_dict[k] = (mp_v, mod_v)
+    except Exception as e:
+        if log_cb:
+            log_cb(f"Mapping sheet warning: {e}")
+
+    tool_hits = 0
+    map_hits = 0
+    for r in rows:
+        latest_k = _norm_company_key(r[LATEST_COMP_IDX] if LATEST_COMP_IDX < len(r) else "")
+        zcomp_k = _norm_company_key(r[ZCOMP_COL_IDX] if ZCOMP_COL_IDX < len(r) else "")
+
+        t_val = tool_map.get(latest_k)
+        if t_val is not None and t_val != "":
+            if mode == "overwrite" or r[TOOL_COL_IDX] == "":
+                if r[TOOL_COL_IDX] != t_val:
+                    r[TOOL_COL_IDX] = t_val
+                    tool_hits += 1
+
+        m_entry = map_dict.get(zcomp_k)
+        if m_entry is not None:
+            mp_v, mod_v = m_entry
+            updated = False
+            if mp_v != "" and (mode == "overwrite" or r[MAPPING_COL_IDX] == ""):
+                r[MAPPING_COL_IDX] = mp_v
+                updated = True
+            if mod_v != "" and (mode == "overwrite" or r[MODULE_COL_IDX] == ""):
+                r[MODULE_COL_IDX] = mod_v
+                updated = True
+            if updated:
+                map_hits += 1
+
+    if log_cb:
+        log_cb(
+            f"Tool Mapping applied ({mode}): Tool(P) updated={tool_hits:,}, "
+            f"Mapping/Module(R,S) updated={map_hits:,} in {time.perf_counter() - t0:.2f}s."
+        )
+    return rows
+
+
 def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
-    """
-    extra_specs: list of dicts:
-      {
-        "path": str,
-        "key_col": str,
-        "mode": "fill_blanks" | "overwrite",
-        "priority": int,
-      }
-    """
     if not extra_specs:
         return rows
 
@@ -289,7 +487,6 @@ def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
     for idx, name in enumerate(header_norm):
         col_indices_by_name.setdefault(name, []).append(idx)
 
-    # Map row index by PartID (col 5 or col 24)
     pid_col_primary = header_norm.index("PartID") if "PartID" in header_norm else 5
     row_lookup = {}
     for r_idx, r in enumerate(rows):
@@ -303,7 +500,7 @@ def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
         mode = spec.get("mode", "fill_blanks")
         t0 = time.perf_counter()
 
-        ext_rows = read_sheet_rows_fast(path, log_cb, f"Extra({os.path.basename(path)})")
+        ext_rows = read_sheet_rows_fast(path, log_cb=log_cb, label=f"Extra({os.path.basename(path)})")
         if not ext_rows:
             continue
         ext_header = [str(h).strip() if h is not None else "" for h in ext_rows[0]]
@@ -322,7 +519,6 @@ def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
                 ext_map[k] = r
         del ext_rows
 
-        # Match overlapping columns by name (excluding key column)
         mappings = []
         for e_idx, e_name in enumerate(ext_header):
             if e_idx == ext_key_idx or not e_name:
@@ -342,7 +538,7 @@ def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
             for e_idx, t_idx in mappings:
                 if e_idx >= len(ext_r):
                     continue
-                val = preserve_raw_value(ext_r[e_idx])
+                val = preserve_raw_value(ext_r[e_idx], is_date_col=(t_idx in DATE_COL_INDICES))
                 if val == "":
                     continue
                 if mode == "overwrite" or target_r[t_idx] == "":
@@ -358,10 +554,87 @@ def apply_extra_lookups(header, rows, extra_specs, log_cb=None):
     return rows
 
 
+def run_extract_new(prev_path, curr_path, new_out_path, log_cb, prog_cb, done_cb):
+    t_all = time.perf_counter()
+    try:
+        prev_rows = read_sheet_rows_fast(prev_path, log_cb=log_cb, label="Last Week")
+        if not prev_rows:
+            raise ValueError("Last Week file is empty.")
+        prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
+        if "PartID" not in prev_header:
+            raise ValueError("Column 'PartID' not found in Last Week file.")
+        prev_pid_idx = prev_header.index("PartID")
+
+        prev_pids = set()
+        for r in prev_rows[1:]:
+            if r and prev_pid_idx < len(r):
+                pid = norm_key(r[prev_pid_idx])
+                if pid:
+                    prev_pids.add(pid)
+        del prev_rows
+        prog_cb(30)
+
+        curr_rows = read_sheet_rows_fast(curr_path, log_cb=log_cb, label="Current Week")
+        if not curr_rows:
+            raise ValueError("Current Week file is empty.")
+        curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
+        if "PartID" not in curr_header:
+            raise ValueError("Column 'PartID' not found in Current Week file.")
+        curr_pid_idx = curr_header.index("PartID")
+        curr_data = curr_rows[1:]
+        del curr_rows
+        prog_cb(55)
+
+        new_rows = []
+        new_pids = []
+        seen_new_pids = set()
+        back_count = 0
+
+        for r in curr_data:
+            if not r:
+                continue
+            pid = norm_key(r[curr_pid_idx]) if curr_pid_idx < len(r) else ""
+            if pid and pid in prev_pids:
+                back_count += 1
+            else:
+                new_rows.append(r)
+                if pid and pid not in seen_new_pids:
+                    seen_new_pids.add(pid)
+                    new_pids.append(pid)
+
+        prog_cb(75)
+        ext = os.path.splitext(new_out_path)[1].lower()
+        if ext == ".parquet" and HAS_PYARROW:
+            write_parquet_rows(new_out_path, curr_header, new_rows, log_cb=log_cb)
+        elif ext == ".txt":
+            write_txt_rows(new_out_path, curr_header, new_rows, log_cb=log_cb)
+        else:
+            write_xlsx_single_atomic(new_out_path, curr_header, new_rows, sheet_name="New_Rows", log_cb=log_cb, prog_cb=prog_cb, prog_start=75, prog_end=98)
+
+        ids_path = os.path.splitext(new_out_path)[0] + "_PartIDs.txt"
+        with open(ids_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(new_pids))
+
+        prog_cb(100)
+        elapsed = time.perf_counter() - t_all
+        summary = (
+            f"Export New Complete in {elapsed:.2f}s!\n"
+            f"Total Current: {len(curr_data):,} | Back: {back_count:,} | New Rows: {len(new_rows):,}\n"
+            f"Unique New PartIDs: {len(new_pids):,} (saved: {ids_path})"
+        )
+        log_cb(summary.replace("\n", " | "))
+        done_cb(True, summary)
+    except Exception as e:
+        log_cb(f"ERROR: {e}")
+        done_cb(False, str(e))
+
+
 def run_pipeline(
     prev_path,
     curr_path,
     master_path,
+    tool_mapping_path,
+    tool_mapping_mode,
     out_xlsx_path,
     extra_specs,
     save_parquet_cache,
@@ -372,7 +645,7 @@ def run_pipeline(
 ):
     t_all = time.perf_counter()
     try:
-        curr_rows = read_sheet_rows_fast(curr_path, log_cb, "Current Week")
+        curr_rows = read_sheet_rows_fast(curr_path, log_cb=log_cb, label="Current Week")
         if not curr_rows:
             raise ValueError("Current Week file is empty.")
         curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
@@ -391,7 +664,7 @@ def run_pipeline(
                 needed_pids.add(pid)
         prog_cb(15)
 
-        prev_rows = read_sheet_rows_fast(prev_path, log_cb, "Last Week")
+        prev_rows = read_sheet_rows_fast(prev_path, log_cb=log_cb, label="Last Week")
         if not prev_rows:
             raise ValueError("Last Week file is empty.")
         prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
@@ -407,12 +680,12 @@ def run_pipeline(
                     prev_map[pid] = r
         del prev_rows
         log_cb(f"Indexed {len(prev_map):,} matching PartIDs from Last Week.")
-        prog_cb(35)
+        prog_cb(32)
 
         new_needed_pids = needed_pids - prev_map.keys()
         master_map = {}
         if master_path and new_needed_pids:
-            master_rows = read_sheet_rows_fast(master_path, log_cb, "Master")
+            master_rows = read_sheet_rows_fast(master_path, log_cb=log_cb, label="Master")
             if not master_rows:
                 raise ValueError("Master file is empty.")
             master_header = [str(h).strip() if h is not None else "" for h in master_rows[0]]
@@ -432,7 +705,7 @@ def run_pipeline(
                         master_map[pid] = r
             del m_data_dup
             log_cb(f"Indexed {len(master_map):,} matching New PartIDs from Master.")
-        prog_cb(52)
+        prog_cb(48)
 
         t_merge = time.perf_counter()
         out_rows = []
@@ -457,11 +730,15 @@ def run_pipeline(
                 out_rows.append(build_new_row_exact(r, m_row))
 
         log_cb(f"Merged {len(out_rows):,} rows in {time.perf_counter() - t_merge:.2f}s.")
-        prog_cb(64)
+        prog_cb(60)
+
+        if tool_mapping_path:
+            out_rows = apply_tool_mapping_workbook(out_rows, tool_mapping_path, mode=tool_mapping_mode, log_cb=log_cb)
+        prog_cb(68)
 
         if extra_specs:
             out_rows = apply_extra_lookups(BOOK6_TEMPLATE_HEADERS, out_rows, extra_specs, log_cb=log_cb)
-        prog_cb(72)
+        prog_cb(73)
 
         if save_parquet_cache and HAS_PYARROW:
             pq_cache_path = os.path.splitext(out_xlsx_path)[0] + "_cache.parquet"
@@ -473,7 +750,6 @@ def run_pipeline(
                 f.write("\n".join(missing_master_pids))
             log_cb(f"Missing in Master: {len(missing_master_pids):,} (saved: {miss_path})")
 
-        # Direct single-file XLSX export (no separate button needed)
         write_xlsx_single_atomic(
             out_xlsx_path,
             BOOK6_TEMPLATE_HEADERS,
@@ -491,7 +767,7 @@ def run_pipeline(
         summary = (
             f"Completed in {elapsed:.2f}s!\n"
             f"Total Rows: {back_count + new_count:,} | Back: {back_count:,} | New: {new_count:,}\n"
-            f"Matched in Master: {master_matched:,} | Extra Files: {len(extra_specs)}\n"
+            f"Matched in Master: {master_matched:,} | Tool Mapping: {'Yes' if tool_mapping_path else 'No'} | Extra: {len(extra_specs)}\n"
             f"Single XLSX Saved: {out_xlsx_path}"
         )
         log_cb(summary.replace("\n", " | "))
@@ -504,13 +780,16 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v7 — Eng. Ahmed Bahgat")
-        self.geometry("940x740")
+        self.title("Weekly Report Merger v9 — Eng. Ahmed Bahgat")
+        self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
         self.prev_var = tk.StringVar()
         self.curr_var = tk.StringVar()
+        self.new_out_var = tk.StringVar()
         self.master_var = tk.StringVar()
+        self.tool_map_var = tk.StringVar()
+        self.tool_mode_var = tk.StringVar(value="fill_blanks")
         self.out_var = tk.StringVar()
         self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
         self.cache_var = tk.BooleanVar(value=bool(HAS_PYARROW))
@@ -526,14 +805,14 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v7 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v9 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
         ).pack(side="left")
         tk.Label(
             header_bar,
-            text="Raw Values Preserved | Enrichment Ready",
+            text="Export New + Tool Mapping + 11 Date Columns Formatted",
             font=("Segoe UI", 9),
             bg="#0F172A",
             fg="#94A3B8",
@@ -547,38 +826,55 @@ class App(tk.Tk):
         notebook.add(tab_main, text="1. Core Merge & Export")
         notebook.add(tab_extra, text="2. Extra Lookup Files")
 
-        # Core Files Card
-        card_files = tk.LabelFrame(tab_main, text="Core Weekly Files", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10)
+        card_files = tk.LabelFrame(tab_main, text="Core Weekly & Mapping Files", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10)
         card_files.pack(fill="x", pady=(0, 10))
-        self._file_row(card_files, "Last Week File (.xlsb / .xlsx / .parquet / .txt):", self.prev_var, self._pick_prev).pack(fill="x", pady=4)
-        self._file_row(card_files, "Current Week File (.xlsx / .xlsb / .parquet / .txt):", self.curr_var, self._pick_curr).pack(fill="x", pady=4)
-        self._file_row(card_files, "Master File for New Rows (.xlsx / .xlsb / .parquet / .txt):", self.master_var, self._pick_master).pack(fill="x", pady=4)
-        self._file_row(card_files, "Final Single Output (.xlsx — Direct Export):", self.out_var, self._pick_out, save=True).pack(fill="x", pady=4)
+        self._file_row(card_files, "Last Week File (.xlsb / .xlsx / .parquet / .txt):", self.prev_var, self._pick_prev).pack(fill="x", pady=3)
+        self._file_row(card_files, "Current Week File (.xlsx / .xlsb / .parquet / .txt):", self.curr_var, self._pick_curr).pack(fill="x", pady=3)
+        self._file_row(card_files, "Export New Only Output (.xlsx / .parquet / .txt):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", pady=3)
+        self._file_row(card_files, "Master File for New Rows (.xlsx / .xlsb / .parquet / .txt):", self.master_var, self._pick_master).pack(fill="x", pady=3)
+        self._file_row(card_files, "Tool Mapping Workbook (Tool Falg + Mapping sheets):", self.tool_map_var, self._pick_tool_map).pack(fill="x", pady=3)
+        self._file_row(card_files, "Final Single Output (.xlsx — Direct Export):", self.out_var, self._pick_out, save=True).pack(fill="x", pady=3)
 
-        # Options & Action Card
         card_run = tk.LabelFrame(tab_main, text="Execution Options", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10)
         card_run.pack(fill="x", pady=(0, 10))
 
         opt_row = tk.Frame(card_run, bg="white")
         opt_row.pack(fill="x")
         tk.Label(opt_row, text="XLSX Engine:", bg="white", fg="#334155").pack(side="left")
-        ttk.Combobox(opt_row, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=14).pack(side="left", padx=(6, 18))
-        tk.Checkbutton(opt_row, text="Save Parquet Cache alongside XLSX", variable=self.cache_var, bg="white", fg="#334155").pack(side="left")
+        ttk.Combobox(opt_row, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=13).pack(side="left", padx=(6, 14))
+        tk.Label(opt_row, text="Tool Mapping Mode:", bg="white", fg="#334155").pack(side="left")
+        ttk.Combobox(opt_row, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=13).pack(side="left", padx=(6, 14))
+        tk.Checkbutton(opt_row, text="Save Parquet Cache", variable=self.cache_var, bg="white", fg="#334155").pack(side="left")
+
+        btn_row = tk.Frame(card_run, bg="white")
+        btn_row.pack(fill="x", pady=(10, 0))
+
+        self.export_new_btn = tk.Button(
+            btn_row,
+            text="1. Export New Only (+ PartIDs)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F766E",
+            fg="white",
+            relief="flat",
+            padx=18,
+            pady=9,
+            command=self._start_export_new,
+        )
+        self.export_new_btn.pack(side="left", padx=(0, 8))
 
         self.run_btn = tk.Button(
-            card_run,
-            text="Run Merge & Export Single XLSX",
+            btn_row,
+            text="2. Run Merge & Export Single XLSX",
             font=("Segoe UI", 10, "bold"),
             bg="#2563EB",
             fg="white",
             relief="flat",
-            padx=22,
+            padx=20,
             pady=9,
             command=self._start_pipeline,
         )
-        self.run_btn.pack(anchor="e", pady=(8, 0))
+        self.run_btn.pack(side="right")
 
-        # Extra Lookup Files Tab
         ctrl = tk.Frame(tab_extra, bg="white", padx=12, pady=10)
         ctrl.pack(fill="x", pady=(0, 8))
         tk.Label(ctrl, text="Key Column:", bg="white", fg="#334155").pack(side="left")
@@ -590,23 +886,22 @@ class App(tk.Tk):
 
         cols = ("priority", "file", "key", "mode")
         self.extra_tree = ttk.Treeview(tab_extra, columns=cols, show="headings", height=9)
-        for c, w in [("priority", 70), ("file", 540), ("key", 110), ("mode", 120)]:
+        for c, w in [("priority", 70), ("file", 560), ("key", 110), ("mode", 120)]:
             self.extra_tree.heading(c, text=c.capitalize())
             self.extra_tree.column(c, width=w, anchor="w")
         self.extra_tree.pack(fill="both", expand=True)
 
-        # Progress & Log
         bottom = tk.Frame(self, bg="#F4F6F9", padx=14)
         bottom.pack(fill="both", expand=True)
         self.prog = ttk.Progressbar(bottom, mode="determinate", maximum=100)
         self.prog.pack(fill="x", pady=(0, 6))
 
-        self.log = tk.Text(bottom, height=9, bg="white", fg="#1E293B", font=("Consolas", 9), state="disabled")
+        self.log = tk.Text(bottom, height=8, bg="white", fg="#1E293B", font=("Consolas", 9), state="disabled")
         self.log.pack(fill="both", expand=True)
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v7", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v9", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _file_row(self, parent, label, var, cmd, save=False):
         frame = tk.Frame(parent, bg="white")
@@ -626,14 +921,26 @@ class App(tk.Tk):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsx *.xlsb *.parquet *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.curr_var.set(p)
+            base = os.path.splitext(p)[0]
+            if not self.new_out_var.get():
+                self.new_out_var.set(f"{base}_New_Only.xlsx")
             if not self.out_var.get():
-                base = os.path.splitext(p)[0]
                 self.out_var.set(f"{base}_Merged.xlsx")
+
+    def _pick_new_out(self):
+        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx"), ("Parquet", "*.parquet"), ("TXT", "*.txt")])
+        if p:
+            self.new_out_var.set(p)
 
     def _pick_master(self):
         p = filedialog.askopenfilename(filetypes=[("Master", "*.xlsx *.xlsb *.parquet *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.master_var.set(p)
+
+    def _pick_tool_map(self):
+        p = filedialog.askopenfilename(filetypes=[("Excel Workbook", "*.xlsx *.xlsb *.xlsm"), ("All Files", "*.*")])
+        if p:
+            self.tool_map_var.set(p)
 
     def _pick_out(self):
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx")])
@@ -679,24 +986,45 @@ class App(tk.Tk):
     def _set_prog(self, val):
         self.after(0, lambda: self.prog.configure(value=val))
 
+    def _set_buttons(self, enabled):
+        state = "normal" if enabled else "disabled"
+        self.export_new_btn.configure(state=state)
+        self.run_btn.configure(state=state)
+
     def _done(self, ok, msg):
         def _ui():
-            self.run_btn.configure(state="normal")
+            self._set_buttons(True)
             if ok:
                 messagebox.showinfo("Done", msg)
             else:
                 messagebox.showerror("Error", msg)
         self.after(0, _ui)
 
+    def _start_export_new(self):
+        prev_p = self.prev_var.get().strip()
+        curr_p = self.curr_var.get().strip()
+        new_out_p = self.new_out_var.get().strip()
+        if not prev_p or not curr_p or not new_out_p:
+            messagebox.showwarning("Missing Files", "Please select Last Week, Current Week, and New Rows output path.")
+            return
+        self._set_buttons(False)
+        self.prog.configure(value=0)
+        threading.Thread(
+            target=run_extract_new,
+            args=(prev_p, curr_p, new_out_p, self._append_log, self._set_prog, self._done),
+            daemon=True,
+        ).start()
+
     def _start_pipeline(self):
         prev_p = self.prev_var.get().strip()
         curr_p = self.curr_var.get().strip()
         master_p = self.master_var.get().strip()
+        tool_map_p = self.tool_map_var.get().strip()
         out_p = self.out_var.get().strip()
         if not prev_p or not curr_p or not out_p:
             messagebox.showwarning("Missing Files", "Please select Last Week, Current Week, and Output XLSX path.")
             return
-        self.run_btn.configure(state="disabled")
+        self._set_buttons(False)
         self.prog.configure(value=0)
         threading.Thread(
             target=run_pipeline,
@@ -704,6 +1032,8 @@ class App(tk.Tk):
                 prev_p,
                 curr_p,
                 master_p,
+                tool_map_p,
+                self.tool_mode_var.get(),
                 out_p,
                 list(self.extra_specs),
                 self.cache_var.get(),
