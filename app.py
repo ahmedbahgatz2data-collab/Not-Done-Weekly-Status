@@ -50,6 +50,19 @@ def norm_key(val):
     return s
 
 
+def clean_part_id(val):
+    if val is None or val == "":
+        return ""
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        return str(int(val)) if val.is_integer() else str(val).strip()
+    s = str(val).strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s
+
+
 def read_sheet_rows_fast(path, log_cb=None, label=""):
     t0 = time.perf_counter()
     ext = os.path.splitext(path)[1].lower()
@@ -108,10 +121,16 @@ def write_parquet_rows(out_path, header, rows, log_cb=None):
         seen[name] = cnt + 1
 
     col_arrays = [[] for _ in range(ncols)]
+    part_cols = {i for i, h in enumerate(header) if str(h).strip() == "PartID"}
     for r in rows:
         for c in range(ncols):
             v = r[c] if c < len(r) else ""
-            col_arrays[c].append("" if v is None else str(v))
+            if v is None:
+                col_arrays[c].append("")
+            elif c in part_cols:
+                col_arrays[c].append(clean_part_id(v))
+            else:
+                col_arrays[c].append(str(v))
 
     table = pa.table({safe_names[c]: pa.array(col_arrays[c], type=pa.string()) for c in range(ncols)})
     pq.write_table(table, tmp_path, compression="zstd")
@@ -264,7 +283,7 @@ def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None, pr
     )
 
 
-def convert_file_to_xlsx(src_path, xlsx_path, log_cb, prog_cb, done_cb, max_rows_per_file=60000, engine="xlsxwriter"):
+def convert_file_to_xlsx(src_path, xlsx_path, log_cb, prog_cb, done_cb, max_rows_per_file=0, engine="xlsxwriter"):
     t_all = time.perf_counter()
     try:
         rows = read_sheet_rows_fast(src_path, log_cb, "Source")
@@ -320,6 +339,10 @@ def build_back_row(prev_row):
         v = prev_row[i]
         out[i] = "" if v is None else v
     out[FLAG_IDX] = "Back"
+    if out[5] != "":
+        out[5] = clean_part_id(out[5])
+    if out[MASTER_START_IDX] != "":
+        out[MASTER_START_IDX] = clean_part_id(out[MASTER_START_IDX])
     return out
 
 
@@ -342,6 +365,10 @@ def build_new_row_exact(curr_row, master_row_dup):
             elif out[BOOK6_ONLINE_IDX_2] != "" and out[BOOK6_ONLINE_IDX_1] == "":
                 out[BOOK6_ONLINE_IDX_1] = out[BOOK6_ONLINE_IDX_2]
 
+    if out[5] != "":
+        out[5] = clean_part_id(out[5])
+    if out[MASTER_START_IDX] != "":
+        out[MASTER_START_IDX] = clean_part_id(out[MASTER_START_IDX])
     return out
 
 
@@ -554,7 +581,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v5 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v6 — Eng. Ahmed Bahgat")
         self.geometry("800x650")
         self.configure(bg="#F8FAFC")
 
@@ -601,7 +628,7 @@ class App(tk.Tk):
         self.run_btn.pack(side="left", padx=5)
 
         self.convert_btn = tk.Button(
-            btn_row, text="3. Convert to XLSX (Chunks)", font=("Segoe UI", 10, "bold"),
+            btn_row, text="3. Convert to XLSX (Single File)", font=("Segoe UI", 10, "bold"),
             bg="#475569", fg="white", relief="flat", padx=14, pady=8, command=self._start_convert
         )
         self.convert_btn.pack(side="left", padx=5)
@@ -726,7 +753,7 @@ class App(tk.Tk):
         self.prog.configure(value=0)
         threading.Thread(
             target=convert_file_to_xlsx,
-            args=(src_p, xlsx_p, self._append_log, self._set_prog, self._done, 60000, engine),
+            args=(src_p, xlsx_p, self._append_log, self._set_prog, self._done, 0, engine),
             daemon=True,
         ).start()
 
