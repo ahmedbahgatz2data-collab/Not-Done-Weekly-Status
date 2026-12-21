@@ -7,6 +7,10 @@ from python_calamine import CalamineWorkbook
 
 BOOK6_TEMPLATE_HEADERS = ['Zpart', 'ZSupplier', 'Z Company Latest', 'Product Line', 'DataSheet', 'PartID', 'Lifecycle', 'Pri', '&& ', 'Flag', 'rep', 'XX', 'XX', 'LW-Status', 'Status', 'Tool', 'Side', 'Mapping', 'Module Name', 'Final Status', 'Final Comment', 'Final Status', 'Comment', 'URLs', 'PartID', 'ZPartNumber', 'ZCompanyName', 'LatestCompany', 'CompanyLC', 'ZLC', 'LastTimeBuyDate', 'LastShipDate', 'EndOfSupportDate', 'Obsolescence date', 'LC-change-Date', 'SourceType', 'ZURLSource', 'OnlineSource', 'OnlineSource', 'RevisionID', 'ProccessingDate', 'LastCheckDate', 'Comment', 'Reason', 'FamilyBasePart', 'OtherSource', 'OfflineSource', 'OtherRevisionID', 'WebExtractorPart', 'SourceName', 'Distributer', 'SourceTypeDetail', 'MaskID', 'LCCode', 'LCCodeNew', 'LastKnown-date', 'Cs Status', 'LcCustomer', 'CSCount', 'WorkedBy', 'HistoryStatus', 'Family-ZLC', 'Mask LC', 'CreatedBy', 'CreatedDate', 'ModifiedBy', 'ModifiedDate', 'FamilyName', 'OnlineURL', 'LocalURL', 'ProductName', 'Part Mask', 'PartCategory', 'PartStatus', 'PartCreatedDate', 'Common Signature', 'Part Signature', 'DatasheetOnline', 'DatasheetLocal', 'Status']
 
+TARGET_LEN = len(BOOK6_TEMPLATE_HEADERS)  # 80 columns (A..CB)
+MASTER_START_IDX = 24  # Column Y (PartID)
+FLAG_IDX = 9           # Column J (Flag)
+
 
 def norm_key(val):
     if val is None:
@@ -26,7 +30,7 @@ def read_sheet_rows(path, progress_cb=None, label=""):
             for i, line in enumerate(f):
                 rows.append(line.rstrip("\r\n").split(sep))
                 if progress_cb and i % 25000 == 0:
-                    progress_cb(f"{label}: قراءة {i:,} صف...")
+                    progress_cb(f"{label}: Read {i:,} rows...")
         return rows
 
     if ext == ".xlsb":
@@ -34,7 +38,7 @@ def read_sheet_rows(path, progress_cb=None, label=""):
         sheet_name = wb.sheet_names[0]
         raw = wb.get_sheet_by_name(sheet_name).to_python()
         if progress_cb:
-            progress_cb(f"{label}: تم تحميل {len(raw):,} صف من {sheet_name}")
+            progress_cb(f"{label}: Loaded {len(raw):,} rows from '{sheet_name}'.")
         return [list(r) for r in raw]
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -43,15 +47,15 @@ def read_sheet_rows(path, progress_cb=None, label=""):
     for i, r in enumerate(ws.iter_rows(values_only=True)):
         rows.append(list(r))
         if progress_cb and i % 25000 == 0:
-            progress_cb(f"{label}: قراءة {i:,} صف...")
+            progress_cb(f"{label}: Read {i:,} rows...")
     wb.close()
     return rows
 
 
 def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
     """
-    تكرار عمود OnlineSource بجواره مباشرة في ملف الماستر بنفس الاسم والمحتوى
-    (بدون حذف أي صف أو نقل العمود إلى نهاية الملف).
+    Duplicates OnlineSource right next to itself in the Master file
+    with the exact same header name and cell values (no rows dropped).
     """
     if col_name not in header:
         return header, rows
@@ -69,79 +73,62 @@ def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
     return new_header, new_rows
 
 
-def build_positional_maps(src_header):
+def clean_val(v):
+    return "" if v is None else v
+
+
+def build_new_row(curr_row, master_row_dup):
     """
-    بناء خرائط فهارس دقيقة بدون تخمين أو دمج أسماء غير متطابقة:
-    - exact_map: تطابق تام بالاسم (مع مراعاة ترتيب التكرارات مثل Status / Status.1)
-    - occurrence_queues: قائمة فهارس لكل اسم عمود بالترتيب
+    For New rows:
+    1. Keep columns before Y (0..23) straight from the Current Week row (in order).
+    2. Put 'New' in Column J (index 9, Flag).
+    3. Place the ENTIRE Master row (after duplicating OnlineSource adjacent)
+       verbatim starting at Column Y (index 24, PartID) — no name guessing.
     """
-    occurrences = {}
-    for i, h in enumerate(src_header):
-        name = "" if h is None else str(h).strip()
-        occurrences.setdefault(name, []).append(i)
-    return occurrences
+    out = [""] * TARGET_LEN
+
+    # 1. Copy Current Week columns straight into positions before Y (A..X)
+    limit_curr = min(len(curr_row), MASTER_START_IDX)
+    for i in range(limit_curr):
+        out[i] = clean_val(curr_row[i])
+
+    # 2. Set Flag = "New" in Column J
+    out[FLAG_IDX] = "New"
+
+    # 3. Paste Master row (with adjacent duplicated OnlineSource) verbatim starting at Y (index 24)
+    if master_row_dup is not None:
+        max_copy = min(len(master_row_dup), TARGET_LEN - MASTER_START_IDX)
+        for j in range(max_copy):
+            out[MASTER_START_IDX + j] = clean_val(master_row_dup[j])
+
+    return out
 
 
-def build_target_col_sources(src_header):
+def build_back_row(prev_row):
     """
-    إرجاع قائمة بطول 80 تحدد لكل عمود في Book6 الفهرس المقابل له في الملف المصدر
-    (أو -1 إذا لم يكن العمود موجودًا في المصدر)، مع معالجة الأعمدة المكررة بالترتيب.
+    For Back rows:
+    Copy the ENTIRE Last Week row verbatim in order (up to 80 columns),
+    and set Column J (index 9, Flag) = "Back".
     """
-    occ = build_positional_maps(src_header)
-    used_counts = {}
-    col_sources = []
-
-    # أولًا: نطابق الأعمدة ذات الأسماء الفريدة بالاسم الدقيق
-    # وثانيًا: للأعمدة المكررة (مثل Status, Comment, Final Status, OnlineSource) نأخذ الظهور التالي بالترتيب
-    for t_idx, t_name in enumerate(BOOK6_TEMPLATE_HEADERS):
-        key = "" if t_name is None else str(t_name).strip()
-        # إزالة لاحقة .1 إن وجدت فقط للبحث عن الاسم الأصلي في المصدر
-        candidates = occ.get(key, [])
-        if not candidates and "." in key:
-            base = key.rsplit(".", 1)[0]
-            candidates = occ.get(base, [])
-
-        c_idx = used_counts.get(key, 0)
-        if c_idx < len(candidates):
-            col_sources.append(candidates[c_idx])
-            used_counts[key] = c_idx + 1
-        else:
-            col_sources.append(-1)
-
-    return col_sources
-
-
-def copy_exact_row(src_row, col_sources, flag_value=None, force_online_source_dup=False):
-    """
-    نقل قيم الصف كما هي من الفهارس المحددة بدون أي تأليف أو تعويض من أعمدة أخرى.
-    """
-    out = [""] * len(BOOK6_TEMPLATE_HEADERS)
-    for t_idx, s_idx in enumerate(col_sources):
-        if 0 <= s_idx < len(src_row):
-            val = src_row[s_idx]
-            out[t_idx] = "" if val is None else val
-
-    if force_online_source_dup and len(out) > 38:
-        out[38] = out[37]
-
-    if flag_value is not None and len(out) > 9:
-        out[9] = flag_value
-
+    out = [""] * TARGET_LEN
+    max_copy = min(len(prev_row), TARGET_LEN)
+    for i in range(max_copy):
+        out[i] = clean_val(prev_row[i])
+    out[FLAG_IDX] = "Back"
     return out
 
 
 def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done_cb):
     try:
-        log_cb("بدء قراءة ملف الأسبوع الماضي...")
-        prev_rows = read_sheet_rows(prev_path, log_cb, "الأسبوع الماضي")
+        log_cb("Reading Last Week file...")
+        prev_rows = read_sheet_rows(prev_path, log_cb, "Last Week")
         if not prev_rows:
-            raise ValueError("ملف الأسبوع الماضي فارغ.")
+            raise ValueError("Last Week file is empty.")
 
         prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
         if "PartID" not in prev_header:
-            raise ValueError("عمود PartID غير موجود في ملف الأسبوع الماضي.")
+            raise ValueError("Column 'PartID' not found in Last Week file.")
         prev_pid_idx = prev_header.index("PartID")
-        prev_col_sources = build_target_col_sources(prev_header)
 
         prev_map = {}
         for r in prev_rows[1:]:
@@ -152,24 +139,23 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
                 prev_map[pid] = r
 
         del prev_rows
-        log_cb(f"تمت فهرسة {len(prev_map):,} سجل فريد من الأسبوع الماضي.")
+        log_cb(f"Indexed {len(prev_map):,} unique PartIDs from Last Week.")
 
         master_map = {}
-        master_header = []
-        master_col_sources = []
         if master_path:
-            log_cb("بدء قراءة ملف الماستر (LCMasterInput)...")
-            master_rows = read_sheet_rows(master_path, log_cb, "الماستر")
+            log_cb("Reading Master file (LCMasterInput)...")
+            master_rows = read_sheet_rows(master_path, log_cb, "Master")
             if not master_rows:
-                raise ValueError("ملف الماستر فارغ.")
+                raise ValueError("Master file is empty.")
             master_header = [str(h).strip() if h is not None else "" for h in master_rows[0]]
             if "PartID" not in master_header:
-                raise ValueError("عمود PartID غير موجود في ملف الماستر.")
+                raise ValueError("Column 'PartID' not found in Master file.")
 
             m_data_rows = master_rows[1:]
-            master_header, m_data_rows = duplicate_column_adjacent(master_header, m_data_rows, "OnlineSource")
+            master_header, m_data_rows = duplicate_column_adjacent(
+                master_header, m_data_rows, "OnlineSource"
+            )
             m_pid_idx = master_header.index("PartID")
-            master_col_sources = build_target_col_sources(master_header)
 
             for r in m_data_rows:
                 if not r:
@@ -179,18 +165,20 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
                     master_map[pid] = r
 
             del master_rows, m_data_rows
-            log_cb(f"تمت فهرسة {len(master_map):,} سجل من الماستر بعد تكرار OnlineSource بجواره.")
+            log_cb(
+                f"Indexed {len(master_map):,} unique PartIDs from Master "
+                f"({len(master_header)} cols after duplicating OnlineSource adjacent)."
+            )
 
-        log_cb("بدء قراءة ملف الأسبوع الحالي...")
-        curr_rows = read_sheet_rows(curr_path, log_cb, "الأسبوع الحالي")
+        log_cb("Reading Current Week file...")
+        curr_rows = read_sheet_rows(curr_path, log_cb, "Current Week")
         if not curr_rows:
-            raise ValueError("ملف الأسبوع الحالي فارغ.")
+            raise ValueError("Current Week file is empty.")
 
         curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
         if "PartID" not in curr_header:
-            raise ValueError("عمود PartID غير موجود في ملف الأسبوع الحالي.")
+            raise ValueError("Column 'PartID' not found in Current Week file.")
         curr_pid_idx = curr_header.index("PartID")
-        curr_col_sources = build_target_col_sources(curr_header)
 
         out_header = list(BOOK6_TEMPLATE_HEADERS)
         matched_count = 0
@@ -198,59 +186,58 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
         master_matched = 0
         total = max(len(curr_rows) - 1, 1)
 
-        def build_row(r):
+        def process_row(r):
             nonlocal matched_count, new_count, master_matched
             pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
 
-            # 1) Back: نقل بيانات الصف من ملف الأسبوع الماضي كما هي بدون تأليف
+            # Back: exact copy of Last Week row with Flag = "Back" in J
             if pid and pid in prev_map:
                 matched_count += 1
-                return copy_exact_row(prev_map[pid], prev_col_sources, flag_value="Back", force_online_source_dup=False)
+                return build_back_row(prev_map[pid])
 
-            # 2) New: نقل بيانات الصف من ملف الماستر (بعد تكرار OnlineSource) بدون تأليف
+            # New: keep Current Week cols (A..X), Flag = "New" in J,
+            # paste Master row verbatim starting at Y (index 24)
             new_count += 1
-            if master_path and pid in master_map:
+            m_row = master_map.get(pid) if (master_path and pid) else None
+            if m_row is not None:
                 master_matched += 1
-                return copy_exact_row(master_map[pid], master_col_sources, flag_value="New", force_online_source_dup=True)
-
-            # احتياط: نقل صف الأسبوع الحالي كما هو بدون تأليف
-            return copy_exact_row(r, curr_col_sources, flag_value="New", force_online_source_dup=False)
+            return build_new_row(r, m_row)
 
         out_ext = os.path.splitext(out_path)[1].lower()
         if out_ext == ".txt":
             with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
                 f.write("\t".join("" if v is None else str(v) for v in out_header) + "\n")
                 for idx, r in enumerate(curr_rows[1:], start=1):
-                    row_out = build_row(r)
+                    row_out = process_row(r)
                     f.write("\t".join("" if v is None else str(v) for v in row_out) + "\n")
                     if idx % 10000 == 0:
                         prog_cb((idx / total) * 100)
-                        log_cb(f"معالجة {idx:,} / {total:,}...")
+                        log_cb(f"Processed {idx:,} / {total:,} rows...")
         else:
             wb_out = openpyxl.Workbook(write_only=True)
             ws_out = wb_out.create_sheet(title="Sheet1")
             ws_out.append(out_header)
 
             for idx, r in enumerate(curr_rows[1:], start=1):
-                ws_out.append(build_row(r))
+                ws_out.append(process_row(r))
                 if idx % 10000 == 0:
                     prog_cb((idx / total) * 100)
-                    log_cb(f"معالجة {idx:,} / {total:,}...")
+                    log_cb(f"Processed {idx:,} / {total:,} rows...")
 
             wb_out.save(out_path)
             wb_out.close()
 
         prog_cb(100)
         summary = (
-            f"اكتمل الدمج بنجاح!\n"
-            f"الإجمالي: {matched_count + new_count:,} | "
+            f"Merge Completed Successfully!\n"
+            f"Total Rows: {matched_count + new_count:,} | "
             f"Back: {matched_count:,} | "
-            f"New: {new_count:,} (من الماستر: {master_matched:,})"
+            f"New: {new_count:,} (Matched in Master: {master_matched:,})"
         )
         log_cb(summary.replace("\n", " | "))
         done_cb(True, summary)
     except Exception as e:
-        log_cb(f"خطأ: {e}")
+        log_cb(f"ERROR: {e}")
         done_cb(False, str(e))
 
 
@@ -269,25 +256,25 @@ class App(tk.Tk):
         pad = {"padx": 14, "pady": 6}
         tk.Label(
             self,
-            text="دمج تقارير الأسبوع (نقل مباشر من كل ملف بدون تأليف - هيدر Book6)",
+            text="Weekly Report Merger (Book6 Header | Back: Last Week | New: Master from Col Y)",
             font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
         ).pack(pady=(14, 8))
 
-        self._file_row("ملف الأسبوع الماضي (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
-        self._file_row("ملف الأسبوع الحالي (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
-        self._file_row("ملف الماستر للـ New (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
-        self._file_row("ملف الإخراج (.xlsx أو .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
+        self._file_row("Last Week File (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
+        self._file_row("Current Week File (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
+        self._file_row("Master File for New Rows (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
+        self._file_row("Output File (.xlsx or .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
 
         self.run_btn = tk.Button(
             self,
-            text="تشغيل الدمج",
+            text="Run Merge",
             font=("Segoe UI", 11, "bold"),
             bg="#2563EB",
             fg="white",
             relief="flat",
-            padx=20,
+            padx=24,
             pady=8,
             command=self._start,
         )
@@ -305,16 +292,16 @@ class App(tk.Tk):
         row = tk.Frame(frame, bg="#F8FAFC")
         row.pack(fill="x")
         tk.Entry(row, textvariable=var, bg="white", relief="solid", bd=1).pack(side="left", fill="x", expand=True, ipady=4)
-        tk.Button(row, text="حفظ باسم" if save else "اختيار", command=cmd, bg="#E2E8F0", relief="flat", padx=12).pack(side="left", padx=(6, 0))
+        tk.Button(row, text="Save As" if save else "Browse", command=cmd, bg="#E2E8F0", relief="flat", padx=12).pack(side="left", padx=(6, 0))
         return frame
 
     def _pick_prev(self):
-        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.csv *.txt"), ("All", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.prev_var.set(p)
 
     def _pick_curr(self):
-        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsx *.xlsb *.csv *.txt"), ("All", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsx *.xlsb *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.curr_var.set(p)
             if not self.out_var.get():
@@ -322,12 +309,12 @@ class App(tk.Tk):
                 self.out_var.set(f"{base}_Merged.xlsx")
 
     def _pick_master(self):
-        p = filedialog.askopenfilename(filetypes=[("Master Excel/Text", "*.xlsx *.xlsb *.csv *.txt"), ("All", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Master Excel/Text", "*.xlsx *.xlsb *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.master_var.set(p)
 
     def _pick_out(self):
-        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx"), ("Tab-Delimited TXT", "*.txt")])
+        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx"), ("Tab-Delimited TXT", "*.txt")])
         if p:
             self.out_var.set(p)
 
@@ -346,9 +333,9 @@ class App(tk.Tk):
         def _ui():
             self.run_btn.configure(state="normal")
             if ok:
-                messagebox.showinfo("تم", msg)
+                messagebox.showinfo("Done", msg)
             else:
-                messagebox.showerror("خطأ", msg)
+                messagebox.showerror("Error", msg)
         self.after(0, _ui)
 
     def _start(self):
@@ -357,7 +344,7 @@ class App(tk.Tk):
         master_p = self.master_var.get().strip()
         out_p = self.out_var.get().strip()
         if not prev_p or not curr_p or not out_p:
-            messagebox.showwarning("تنبيه", "اختر ملف الأسبوع الماضي، ملف الأسبوع الحالي، ومسار الإخراج.")
+            messagebox.showwarning("Missing Files", "Please select Last Week file, Current Week file, and Output path.")
             return
         self.run_btn.configure(state="disabled")
         self.prog.configure(value=0)
