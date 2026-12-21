@@ -70,34 +70,100 @@ def read_sheet_rows_fast(path, log_cb=None, label=""):
     return rows
 
 
-def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None):
+def write_txt_rows(out_path, header, rows, log_cb=None):
     t0 = time.perf_counter()
-    out_ext = os.path.splitext(out_path)[1].lower()
-
-    if out_ext == ".txt":
-        with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
-            f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
-            chunk = []
-            for r in rows:
-                chunk.append("\t".join("" if v is None else str(v) for v in r) + "\n")
-                if len(chunk) >= 5000:
-                    f.writelines(chunk)
-                    chunk.clear()
-            if chunk:
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
+        chunk = []
+        total = len(rows)
+        for idx, r in enumerate(rows, start=1):
+            chunk.append("\t".join("" if v is None else str(v) for v in r) + "\n")
+            if len(chunk) >= 5000:
                 f.writelines(chunk)
-        if log_cb:
-            log_cb(f"Saved TXT ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s.")
-        return
+                chunk.clear()
+                if log_cb and idx % 50000 == 0:
+                    log_cb(f"Writing TXT... {idx:,}/{total:,} rows")
+        if chunk:
+            f.writelines(chunk)
+    os.replace(tmp_path, out_path)
+    if log_cb:
+        log_cb(f"Saved TXT ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s.")
 
+
+def write_xlsx_rows_atomic(out_path, header, rows, sheet_name="Sheet1", log_cb=None, prog_cb=None, prog_start=80, prog_end=98):
+    t0 = time.perf_counter()
+    tmp_path = out_path + ".tmp.xlsx"
     wb_out = openpyxl.Workbook(write_only=True)
     ws_out = wb_out.create_sheet(title=sheet_name)
     ws_out.append(["" if v is None else v for v in header])
-    for r in rows:
+
+    total = len(rows)
+    step = 25000
+    for idx, r in enumerate(rows, start=1):
         ws_out.append(["" if v is None else v for v in r])
-    wb_out.save(out_path)
-    wb_out.close()
+        if idx % step == 0:
+            if log_cb:
+                log_cb(f"Appended {idx:,}/{total:,} rows to XLSX ({time.perf_counter() - t0:.1f}s)...")
+            if prog_cb and total > 0:
+                frac = idx / total
+                prog_cb(prog_start + frac * (prog_end - prog_start))
+
     if log_cb:
-        log_cb(f"Saved XLSX ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s (openpyxl write_only).")
+        log_cb(f"Compressing & saving XLSX to disk ({total:,} rows)...")
+    wb_out.save(tmp_path)
+    wb_out.close()
+    os.replace(tmp_path, out_path)
+    if log_cb:
+        log_cb(f"Saved XLSX ({total:,} rows) in {time.perf_counter() - t0:.2f}s (openpyxl write_only).")
+
+
+def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None, prog_cb=None, prog_start=80, prog_end=98):
+    out_ext = os.path.splitext(out_path)[1].lower()
+    if out_ext == ".txt":
+        write_txt_rows(out_path, header, rows, log_cb=log_cb)
+        if prog_cb:
+            prog_cb(prog_end)
+        return
+    write_xlsx_rows_atomic(
+        out_path,
+        header,
+        rows,
+        sheet_name=sheet_name,
+        log_cb=log_cb,
+        prog_cb=prog_cb,
+        prog_start=prog_start,
+        prog_end=prog_end,
+    )
+
+
+def convert_txt_to_xlsx(txt_path, xlsx_path, log_cb, prog_cb, done_cb):
+    t_all = time.perf_counter()
+    try:
+        rows = read_sheet_rows_fast(txt_path, log_cb, "TXT Source")
+        if not rows:
+            raise ValueError("TXT file is empty.")
+        header = rows[0]
+        data = rows[1:]
+        del rows
+        prog_cb(25)
+        write_xlsx_rows_atomic(
+            xlsx_path,
+            header,
+            data,
+            sheet_name="Sheet1",
+            log_cb=log_cb,
+            prog_cb=prog_cb,
+            prog_start=25,
+            prog_end=98,
+        )
+        prog_cb(100)
+        summary = f"Converted TXT -> XLSX in {time.perf_counter() - t_all:.2f}s!\nSaved: {xlsx_path}"
+        log_cb(summary.replace("\n", " | "))
+        done_cb(True, summary)
+    except Exception as e:
+        log_cb(f"ERROR: {e}")
+        done_cb(False, str(e))
 
 
 def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
@@ -206,8 +272,8 @@ def run_extract_new(prev_path, curr_path, new_out_path, log_cb, prog_cb, done_cb
                     seen_new_pids.add(pid)
                     new_pids.append(pid)
 
-        prog_cb(75)
-        write_rows_fast(new_out_path, curr_header, new_rows, sheet_name="New_Rows", log_cb=log_cb)
+        prog_cb(70)
+        write_rows_fast(new_out_path, curr_header, new_rows, sheet_name="New_Rows", log_cb=log_cb, prog_cb=prog_cb, prog_start=70, prog_end=98)
 
         ids_path = os.path.splitext(new_out_path)[0] + "_PartIDs.txt"
         with open(ids_path, "w", encoding="utf-8") as f:
@@ -320,9 +386,18 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
                 out_rows.append(build_new_row_exact(r, m_row))
 
         log_cb(f"Merged {len(out_rows):,} rows in {time.perf_counter() - t_merge:.2f}s.")
-        prog_cb(80)
+        prog_cb(78)
 
-        write_rows_fast(out_path, BOOK6_TEMPLATE_HEADERS, out_rows, sheet_name="Sheet1", log_cb=log_cb)
+        write_rows_fast(
+            out_path,
+            BOOK6_TEMPLATE_HEADERS,
+            out_rows,
+            sheet_name="Sheet1",
+            log_cb=log_cb,
+            prog_cb=prog_cb,
+            prog_start=78,
+            prog_end=98,
+        )
 
         missing_note = ""
         if missing_master_pids:
@@ -350,7 +425,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Weekly Report Merger — Eng. Ahmed Bahgat")
-        self.geometry("780x590")
+        self.geometry("780x630")
         self.configure(bg="#F8FAFC")
 
         self.prev_var = tk.StringVar()
@@ -370,9 +445,9 @@ class App(tk.Tk):
 
         self._file_row("Last Week File (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
         self._file_row("Current Week File (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
-        self._file_row("Stage 1 — New Rows Output (.xlsx or .txt):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
+        self._file_row("Stage 1 — New Rows Output (.txt fast / .xlsx):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
         self._file_row("Stage 2 — Master File for New Rows (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
-        self._file_row("Stage 2 — Final Merged Output (.xlsx or .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
+        self._file_row("Stage 2 — Final Merged Output (.txt fast / .xlsx):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
 
         btn_row = tk.Frame(self, bg="#F8FAFC")
         btn_row.pack(pady=10)
@@ -384,7 +459,7 @@ class App(tk.Tk):
             bg="#0F766E",
             fg="white",
             relief="flat",
-            padx=18,
+            padx=16,
             pady=8,
             command=self._start_extract_new,
         )
@@ -397,11 +472,24 @@ class App(tk.Tk):
             bg="#2563EB",
             fg="white",
             relief="flat",
-            padx=18,
+            padx=16,
             pady=8,
             command=self._start_merge,
         )
         self.run_btn.pack(side="left", padx=6)
+
+        self.convert_btn = tk.Button(
+            btn_row,
+            text="3. Convert TXT -> XLSX",
+            font=("Segoe UI", 10, "bold"),
+            bg="#475569",
+            fg="white",
+            relief="flat",
+            padx=16,
+            pady=8,
+            command=self._start_convert_txt,
+        )
+        self.convert_btn.pack(side="left", padx=6)
 
         self.prog = ttk.Progressbar(self, mode="determinate", maximum=100)
         self.prog.pack(fill="x", padx=16, pady=(0, 8))
@@ -429,12 +517,12 @@ class App(tk.Tk):
             self.curr_var.set(p)
             base = os.path.splitext(p)[0]
             if not self.new_out_var.get():
-                self.new_out_var.set(f"{base}_New_Only.xlsx")
+                self.new_out_var.set(f"{base}_New_Only.txt")
             if not self.out_var.get():
-                self.out_var.set(f"{base}_Merged.xlsx")
+                self.out_var.set(f"{base}_Merged.txt")
 
     def _pick_new_out(self):
-        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx"), ("Tab-Delimited TXT", "*.txt")])
+        p = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
         if p:
             self.new_out_var.set(p)
 
@@ -444,7 +532,7 @@ class App(tk.Tk):
             self.master_var.set(p)
 
     def _pick_out(self):
-        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Workbook", "*.xlsx"), ("Tab-Delimited TXT", "*.txt")])
+        p = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
         if p:
             self.out_var.set(p)
 
@@ -463,6 +551,7 @@ class App(tk.Tk):
         state = "normal" if enabled else "disabled"
         self.extract_btn.configure(state=state)
         self.run_btn.configure(state=state)
+        self.convert_btn.configure(state=state)
 
     def _done(self, ok, msg):
         def _ui():
@@ -501,6 +590,26 @@ class App(tk.Tk):
         threading.Thread(
             target=run_merge,
             args=(prev_p, curr_p, master_p, out_p, self._append_log, self._set_prog, self._done),
+            daemon=True,
+        ).start()
+
+    def _start_convert_txt(self):
+        txt_p = filedialog.askopenfilename(filetypes=[("Tab-Delimited TXT", "*.txt"), ("All Files", "*.*")])
+        if not txt_p:
+            return
+        default_xlsx = os.path.splitext(txt_p)[0] + ".xlsx"
+        xlsx_p = filedialog.asksaveasfilename(
+            initialfile=os.path.basename(default_xlsx),
+            defaultextension=".xlsx",
+            filetypes=[("Excel Workbook", "*.xlsx")],
+        )
+        if not xlsx_p:
+            return
+        self._set_buttons(False)
+        self.prog.configure(value=0)
+        threading.Thread(
+            target=convert_txt_to_xlsx,
+            args=(txt_p, xlsx_p, self._append_log, self._set_prog, self._done),
             daemon=True,
         ).start()
 
