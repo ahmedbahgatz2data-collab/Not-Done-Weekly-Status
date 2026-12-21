@@ -225,8 +225,7 @@ def write_txt_rows(out_path, header, rows, log_cb=None):
     with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
         f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
         chunk = []
-        total = len(rows)
-        for idx, r in enumerate(rows, start=1):
+        for r in rows:
             vals = [_cell_to_text_raw(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES)) for c in range(len(header))]
             chunk.append("\t".join(vals) + "\n")
             if len(chunk) >= 5000:
@@ -780,7 +779,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v9 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v11 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -805,7 +804,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v9 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v11 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -818,25 +817,98 @@ class App(tk.Tk):
             fg="#94A3B8",
         ).pack(side="right")
 
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True, padx=14, pady=10)
+        main_pane = tk.PanedWindow(self, orient="vertical", sashrelief="raised", sashwidth=6, bg="#CBD5E1")
+        main_pane.pack(fill="both", expand=True, padx=12, pady=(8, 4))
 
-        tab_main = tk.Frame(notebook, bg="#F4F6F9", padx=12, pady=10)
-        tab_extra = tk.Frame(notebook, bg="#F4F6F9", padx=12, pady=10)
-        notebook.add(tab_main, text="1. Core Merge & Export")
+        top_container = tk.Frame(main_pane, bg="#F4F6F9")
+        bottom = tk.Frame(main_pane, bg="#F4F6F9", padx=4, pady=4)
+        main_pane.add(top_container, minsize=310, stretch="always")
+        main_pane.add(bottom, minsize=165, stretch="never")
+
+        notebook = ttk.Notebook(top_container)
+        notebook.pack(fill="both", expand=True)
+
+        tab_main_host = tk.Frame(notebook, bg="#F4F6F9")
+        tab_extra = tk.Frame(notebook, bg="#F4F6F9", padx=10, pady=8)
+        notebook.add(tab_main_host, text="1. Core Merge & Export")
         notebook.add(tab_extra, text="2. Extra Lookup Files")
 
-        card_files = tk.LabelFrame(tab_main, text="Core Weekly & Mapping Files", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10)
-        card_files.pack(fill="x", pady=(0, 10))
-        self._file_row(card_files, "Last Week File (.xlsb / .xlsx / .parquet / .txt):", self.prev_var, self._pick_prev).pack(fill="x", pady=3)
-        self._file_row(card_files, "Current Week File (.xlsx / .xlsb / .parquet / .txt):", self.curr_var, self._pick_curr).pack(fill="x", pady=3)
-        self._file_row(card_files, "Export New Only Output (.xlsx / .parquet / .txt):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", pady=3)
-        self._file_row(card_files, "Master File for New Rows (.xlsx / .xlsb / .parquet / .txt):", self.master_var, self._pick_master).pack(fill="x", pady=3)
-        self._file_row(card_files, "Tool Mapping Workbook (Tool Falg + Mapping sheets):", self.tool_map_var, self._pick_tool_map).pack(fill="x", pady=3)
-        self._file_row(card_files, "Final Single Output (.xlsx — Direct Export):", self.out_var, self._pick_out, save=True).pack(fill="x", pady=3)
+        canvas = tk.Canvas(tab_main_host, bg="#F4F6F9", highlightthickness=0)
+        v_scroll = ttk.Scrollbar(tab_main_host, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=v_scroll.set)
+        v_scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
 
-        card_run = tk.LabelFrame(tab_main, text="Execution Options", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10)
-        card_run.pack(fill="x", pady=(0, 10))
+        tab_main = tk.Frame(canvas, bg="#F4F6F9", padx=10, pady=8)
+        canvas_win = canvas.create_window((0, 0), window=tab_main, anchor="nw")
+
+        def _on_frame_configure(_event):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_canvas_configure(event):
+            canvas.itemconfigure(canvas_win, width=event.width)
+
+        tab_main.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        def _on_mousewheel(event):
+            if event.delta:
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        canvas.bind_all("<MouseWheel>", _on_mousewheel, add="+")
+
+        drop_grid = tk.Frame(tab_main, bg="#F4F6F9")
+        drop_grid.pack(fill="x", pady=(0, 8))
+        drop_grid.columnconfigure(0, weight=1, uniform="dz")
+        drop_grid.columnconfigure(1, weight=1, uniform="dz")
+
+        drop_specs = [
+            (
+                0, 0,
+                "Last Week File (.xlsb / .xlsx)",
+                "Baseline for Back/New comparison & PartID filtering",
+                self.prev_var, self._pick_prev, False, "#2563EB",
+            ),
+            (
+                0, 1,
+                "Current Week File (.xlsx / .xlsb)",
+                "Source rows to compare, extract New, or merge",
+                self.curr_var, self._pick_curr, False, "#0F766E",
+            ),
+            (
+                1, 0,
+                "Master File for New Rows",
+                "DB export containing master columns for New PartIDs",
+                self.master_var, self._pick_master, False, "#4F46E5",
+            ),
+            (
+                1, 1,
+                "Tool Mapping Workbook (.xlsx)",
+                "Tool Falg (LatestCompany -> P) & Mapping (ZCompanyName -> R,S)",
+                self.tool_map_var, self._pick_tool_map, False, "#D97706",
+            ),
+            (
+                2, 0,
+                "Export New Only Output",
+                "Saves New rows + *_PartIDs.txt before DB pull",
+                self.new_out_var, self._pick_new_out, True, "#0D9488",
+            ),
+            (
+                2, 1,
+                "Final Single Output (.xlsx)",
+                "Direct Book6 XLSX with 11 formatted date columns",
+                self.out_var, self._pick_out, True, "#1D4ED8",
+            ),
+        ]
+
+        self._drop_cards = []
+        for r_idx, c_idx, title, subtitle, var, cmd, is_save, accent in drop_specs:
+            card = self._dropzone_card(drop_grid, title, subtitle, var, cmd, is_save, accent)
+            card.grid(row=r_idx, column=c_idx, sticky="nsew", padx=(0 if c_idx == 0 else 5, 5 if c_idx == 0 else 0), pady=4)
+            self._drop_cards.append((card, var, accent))
+
+        card_run = tk.LabelFrame(tab_main, text="Execution Options", bg="white", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=10, pady=8)
+        card_run.pack(fill="x", pady=(0, 4))
 
         opt_row = tk.Frame(card_run, bg="white")
         opt_row.pack(fill="x")
@@ -847,7 +919,7 @@ class App(tk.Tk):
         tk.Checkbutton(opt_row, text="Save Parquet Cache", variable=self.cache_var, bg="white", fg="#334155").pack(side="left")
 
         btn_row = tk.Frame(card_run, bg="white")
-        btn_row.pack(fill="x", pady=(10, 0))
+        btn_row.pack(fill="x", pady=(8, 0))
 
         self.export_new_btn = tk.Button(
             btn_row,
@@ -857,7 +929,7 @@ class App(tk.Tk):
             fg="white",
             relief="flat",
             padx=18,
-            pady=9,
+            pady=8,
             command=self._start_export_new,
         )
         self.export_new_btn.pack(side="left", padx=(0, 8))
@@ -870,7 +942,7 @@ class App(tk.Tk):
             fg="white",
             relief="flat",
             padx=20,
-            pady=9,
+            pady=8,
             command=self._start_pipeline,
         )
         self.run_btn.pack(side="right")
@@ -891,26 +963,79 @@ class App(tk.Tk):
             self.extra_tree.column(c, width=w, anchor="w")
         self.extra_tree.pack(fill="both", expand=True)
 
-        bottom = tk.Frame(self, bg="#F4F6F9", padx=14)
-        bottom.pack(fill="both", expand=True)
         self.prog = ttk.Progressbar(bottom, mode="determinate", maximum=100)
-        self.prog.pack(fill="x", pady=(0, 6))
+        self.prog.pack(fill="x", pady=(0, 5))
 
-        self.log = tk.Text(bottom, height=8, bg="white", fg="#1E293B", font=("Consolas", 9), state="disabled")
-        self.log.pack(fill="both", expand=True)
+        log_header = tk.Frame(bottom, bg="#F4F6F9")
+        log_header.pack(fill="x", pady=(0, 2))
+        tk.Label(log_header, text="Execution Log", font=("Segoe UI", 9, "bold"), bg="#F4F6F9", fg="#0F172A").pack(side="left")
+        tk.Button(log_header, text="Clear Log", font=("Segoe UI", 8), bg="#E2E8F0", fg="#0F172A", relief="flat", padx=8, pady=1, command=self._clear_log).pack(side="right")
+
+        log_frame = tk.Frame(bottom, bg="white")
+        log_frame.pack(fill="both", expand=True)
+        log_scroll = ttk.Scrollbar(log_frame, orient="vertical")
+        self.log = tk.Text(log_frame, height=8, bg="white", fg="#1E293B", font=("Consolas", 9), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
+        log_hscroll = ttk.Scrollbar(bottom, orient="horizontal", command=self.log.xview)
+        log_scroll.configure(command=self.log.yview)
+        self.log.configure(xscrollcommand=log_hscroll.set)
+        log_scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+        log_hscroll.pack(fill="x")
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v9", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v11", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
-    def _file_row(self, parent, label, var, cmd, save=False):
-        frame = tk.Frame(parent, bg="white")
-        tk.Label(frame, text=label, bg="white", fg="#334155", anchor="w", font=("Segoe UI", 9)).pack(fill="x")
-        row = tk.Frame(frame, bg="white")
-        row.pack(fill="x")
-        tk.Entry(row, textvariable=var, bg="#F8FAFC", relief="solid", bd=1).pack(side="left", fill="x", expand=True, ipady=4)
-        tk.Button(row, text="Save As" if save else "Browse", command=cmd, bg="#E2E8F0", relief="flat", padx=12).pack(side="left", padx=(6, 0))
-        return frame
+    def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
+        outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
+        card = tk.Frame(outer, bg="white", padx=12, pady=10, cursor="hand2")
+        card.pack(fill="both", expand=True)
+
+        top = tk.Frame(card, bg="white")
+        top.pack(fill="x")
+        tk.Label(top, text=title, bg="white", fg="#0F172A", font=("Segoe UI", 9, "bold"), anchor="w").pack(side="left")
+        badge_txt = "SAVE" if is_save else "INPUT"
+        tk.Label(top, text=badge_txt, bg="#F1F5F9", fg=accent, font=("Segoe UI", 7, "bold"), padx=6, pady=1).pack(side="right")
+
+        tk.Label(card, text=subtitle, bg="white", fg="#64748B", font=("Segoe UI", 8), anchor="w", justify="left").pack(fill="x", pady=(2, 6))
+
+        path_lbl = tk.Label(
+            card,
+            text="Click to choose file" if not is_save else "Click to choose output path",
+            bg="#F8FAFC",
+            fg="#475569",
+            font=("Consolas", 8),
+            anchor="w",
+            padx=8,
+            pady=6,
+            highlightbackground="#CBD5E1",
+            highlightthickness=1,
+        )
+        path_lbl.pack(fill="x")
+
+        def _refresh(*_args):
+            val = var.get().strip()
+            if val:
+                base = os.path.basename(val)
+                path_lbl.configure(text=f"{base}  —  {val}", fg="#0F172A", bg="#EFF6FF")
+                outer.configure(bg=accent)
+            else:
+                path_lbl.configure(
+                    text="Click to choose file" if not is_save else "Click to choose output path",
+                    fg="#475569",
+                    bg="#F8FAFC",
+                )
+                outer.configure(bg="#CBD5E1")
+
+        var.trace_add("write", _refresh)
+        _refresh()
+
+        for w in (card, top, path_lbl):
+            w.bind("<Button-1>", lambda _e, c=cmd: c())
+            w.bind("<Enter>", lambda _e, o=outer, a=accent, v=var: o.configure(bg=a))
+            w.bind("<Leave>", lambda _e, o=outer, v=var: o.configure(bg="#CBD5E1" if not v.get().strip() else accent))
+
+        return outer
 
     def _pick_prev(self):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.parquet *.csv *.txt"), ("All Files", "*.*")])
@@ -974,6 +1099,11 @@ class App(tk.Tk):
         self.extra_tree.delete(*self.extra_tree.get_children())
         for spec in self.extra_specs:
             self.extra_tree.insert("", "end", values=(spec["priority"], spec["path"], spec["key_col"], spec["mode"]))
+
+    def _clear_log(self):
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
 
     def _append_log(self, msg):
         def _ui():
