@@ -6,6 +6,19 @@ from tkinter import filedialog, messagebox, ttk
 import openpyxl
 from python_calamine import CalamineWorkbook
 
+try:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    HAS_PYARROW = True
+except ImportError:
+    HAS_PYARROW = False
+
+try:
+    import xlsxwriter
+    HAS_XLSXWRITER = True
+except ImportError:
+    HAS_XLSXWRITER = False
+
 BOOK6_TEMPLATE_HEADERS = [
     'Zpart', 'ZSupplier', 'Z Company Latest', 'Product Line', 'DataSheet', 'PartID', 'Lifecycle', 'Pri', '&& ', 'Flag',
     'rep', 'XX', 'XX', 'LW-Status', 'Status', 'Tool', 'Side', 'Mapping', 'Module Name', 'Final Status',
@@ -41,6 +54,15 @@ def read_sheet_rows_fast(path, log_cb=None, label=""):
     t0 = time.perf_counter()
     ext = os.path.splitext(path)[1].lower()
 
+    if ext == ".parquet" and HAS_PYARROW:
+        table = pq.read_table(path)
+        header = table.column_names
+        cols = [table[c].to_pylist() for c in header]
+        rows = [header] + [list(r) for r in zip(*cols)]
+        if log_cb:
+            log_cb(f"{label}: Loaded {len(rows):,} rows in {time.perf_counter() - t0:.2f}s (parquet).")
+        return rows
+
     if ext in (".txt", ".csv"):
         sep = "\t" if ext == ".txt" else ","
         with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
@@ -70,6 +92,34 @@ def read_sheet_rows_fast(path, log_cb=None, label=""):
     return rows
 
 
+def write_parquet_rows(out_path, header, rows, log_cb=None):
+    if not HAS_PYARROW:
+        raise RuntimeError("pyarrow is not installed. Install pyarrow or export as .txt / .xlsx.")
+    t0 = time.perf_counter()
+    tmp_path = out_path + ".tmp.parquet"
+    ncols = len(header)
+    # Deduplicate column names for Parquet schema while preserving order
+    seen = {}
+    safe_names = []
+    for h in header:
+        name = str(h).strip() if h is not None and str(h).strip() != "" else "Col"
+        cnt = seen.get(name, 0)
+        safe_names.append(name if cnt == 0 else f"{name}_{cnt+1}")
+        seen[name] = cnt + 1
+
+    col_arrays = [[] for _ in range(ncols)]
+    for r in rows:
+        for c in range(ncols):
+            v = r[c] if c < len(r) else ""
+            col_arrays[c].append("" if v is None else str(v))
+
+    table = pa.table({safe_names[c]: pa.array(col_arrays[c], type=pa.string()) for c in range(ncols)})
+    pq.write_table(table, tmp_path, compression="zstd")
+    os.replace(tmp_path, out_path)
+    if log_cb:
+        log_cb(f"Saved Parquet ({len(rows):,} rows, zstd) in {time.perf_counter() - t0:.2f}s.")
+
+
 def write_txt_rows(out_path, header, rows, log_cb=None):
     t0 = time.perf_counter()
     tmp_path = out_path + ".tmp"
@@ -91,14 +141,88 @@ def write_txt_rows(out_path, header, rows, log_cb=None):
         log_cb(f"Saved TXT ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s.")
 
 
-def write_xlsx_rows_atomic(out_path, header, rows, sheet_name="Sheet1", log_cb=None, prog_cb=None, prog_start=80, prog_end=98):
+def _split_xlsx_chunks(out_path, header, rows, max_rows_per_file, sheet_name, log_cb, prog_cb, prog_start, prog_end, engine="xlsxwriter"):
+    base, ext = os.path.splitext(out_path)
+    total = len(rows)
+    parts = []
+    t0 = time.perf_counter()
+    num_parts = max(1, (total + max_rows_per_file - 1) // max_rows_per_file)
+
+    for p_idx in range(num_parts):
+        start = p_idx * max_rows_per_file
+        end = min(start + max_rows_per_file, total)
+        part_path = f"{base}_part{p_idx + 1}_of_{num_parts}{ext}"
+        tmp_path = part_path + ".tmp.xlsx"
+
+        if engine == "xlsxwriter" and HAS_XLSXWRITER:
+            wb = xlsxwriter.Workbook(tmp_path, {"constant_memory": False, "strings_to_formulas": False, "strings_to_urls": False})
+            ws = wb.add_worksheet(sheet_name)
+            ws.write_row(0, 0, ["" if v is None else str(v) for v in header])
+            for r_i, r in enumerate(rows[start:end], start=1):
+                ws.write_row(r_i, 0, ["" if v is None else str(v) for v in r])
+            wb.close()
+        else:
+            wb_out = openpyxl.Workbook(write_only=True)
+            ws_out = wb_out.create_sheet(title=sheet_name)
+            ws_out.append(["" if v is None else v for v in header])
+            for r in rows[start:end]:
+                ws_out.append(["" if v is None else v for v in r])
+            wb_out.save(tmp_path)
+            wb_out.close()
+
+        os.replace(tmp_path, part_path)
+        parts.append(part_path)
+
+        if log_cb:
+            log_cb(f"Saved part {p_idx + 1}/{num_parts} ({end - start:,} rows) in {time.perf_counter() - t0:.1f}s ({engine}).")
+        if prog_cb:
+            prog_cb(prog_start + ((p_idx + 1) / num_parts) * (prog_end - prog_start))
+    return parts
+
+
+def write_xlsx_rows_atomic(
+    out_path,
+    header,
+    rows,
+    sheet_name="Sheet1",
+    log_cb=None,
+    prog_cb=None,
+    prog_start=80,
+    prog_end=98,
+    max_rows_per_file=0,
+    engine="xlsxwriter",
+):
+    total = len(rows)
+    if max_rows_per_file and max_rows_per_file > 0 and total > max_rows_per_file:
+        if log_cb:
+            log_cb(f"Large XLSX detected ({total:,} rows). Splitting into chunks of {max_rows_per_file:,} rows ({engine})...")
+        return _split_xlsx_chunks(
+            out_path, header, rows, max_rows_per_file, sheet_name, log_cb, prog_cb, prog_start, prog_end, engine=engine
+        )
+
     t0 = time.perf_counter()
     tmp_path = out_path + ".tmp.xlsx"
+    if engine == "xlsxwriter" and HAS_XLSXWRITER:
+        wb = xlsxwriter.Workbook(tmp_path, {"constant_memory": False, "strings_to_formulas": False, "strings_to_urls": False})
+        ws = wb.add_worksheet(sheet_name)
+        ws.write_row(0, 0, ["" if v is None else str(v) for v in header])
+        step = 25000
+        for idx, r in enumerate(rows, start=1):
+            ws.write_row(idx, 0, ["" if v is None else str(v) for v in r])
+            if idx % step == 0:
+                if log_cb:
+                    log_cb(f"Wrote {idx:,}/{total:,} rows to XLSX ({time.perf_counter() - t0:.1f}s)...")
+                if prog_cb and total > 0:
+                    prog_cb(prog_start + (idx / total) * (prog_end - prog_start))
+        wb.close()
+        os.replace(tmp_path, out_path)
+        if log_cb:
+            log_cb(f"Saved XLSX ({total:,} rows) in {time.perf_counter() - t0:.2f}s (xlsxwriter).")
+        return [out_path]
+
     wb_out = openpyxl.Workbook(write_only=True)
     ws_out = wb_out.create_sheet(title=sheet_name)
     ws_out.append(["" if v is None else v for v in header])
-
-    total = len(rows)
     step = 25000
     for idx, r in enumerate(rows, start=1):
         ws_out.append(["" if v is None else v for v in r])
@@ -106,20 +230,22 @@ def write_xlsx_rows_atomic(out_path, header, rows, sheet_name="Sheet1", log_cb=N
             if log_cb:
                 log_cb(f"Appended {idx:,}/{total:,} rows to XLSX ({time.perf_counter() - t0:.1f}s)...")
             if prog_cb and total > 0:
-                frac = idx / total
-                prog_cb(prog_start + frac * (prog_end - prog_start))
-
-    if log_cb:
-        log_cb(f"Compressing & saving XLSX to disk ({total:,} rows)...")
+                prog_cb(prog_start + (idx / total) * (prog_end - prog_start))
     wb_out.save(tmp_path)
     wb_out.close()
     os.replace(tmp_path, out_path)
     if log_cb:
         log_cb(f"Saved XLSX ({total:,} rows) in {time.perf_counter() - t0:.2f}s (openpyxl write_only).")
+    return [out_path]
 
 
-def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None, prog_cb=None, prog_start=80, prog_end=98):
+def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None, prog_cb=None, prog_start=80, prog_end=98, engine="xlsxwriter"):
     out_ext = os.path.splitext(out_path)[1].lower()
+    if out_ext == ".parquet":
+        write_parquet_rows(out_path, header, rows, log_cb=log_cb)
+        if prog_cb:
+            prog_cb(prog_end)
+        return
     if out_ext == ".txt":
         write_txt_rows(out_path, header, rows, log_cb=log_cb)
         if prog_cb:
@@ -134,20 +260,21 @@ def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None, pr
         prog_cb=prog_cb,
         prog_start=prog_start,
         prog_end=prog_end,
+        engine=engine,
     )
 
 
-def convert_txt_to_xlsx(txt_path, xlsx_path, log_cb, prog_cb, done_cb):
+def convert_file_to_xlsx(src_path, xlsx_path, log_cb, prog_cb, done_cb, max_rows_per_file=60000, engine="xlsxwriter"):
     t_all = time.perf_counter()
     try:
-        rows = read_sheet_rows_fast(txt_path, log_cb, "TXT Source")
+        rows = read_sheet_rows_fast(src_path, log_cb, "Source")
         if not rows:
-            raise ValueError("TXT file is empty.")
+            raise ValueError("Source file is empty.")
         header = rows[0]
         data = rows[1:]
         del rows
         prog_cb(25)
-        write_xlsx_rows_atomic(
+        parts = write_xlsx_rows_atomic(
             xlsx_path,
             header,
             data,
@@ -156,9 +283,12 @@ def convert_txt_to_xlsx(txt_path, xlsx_path, log_cb, prog_cb, done_cb):
             prog_cb=prog_cb,
             prog_start=25,
             prog_end=98,
+            max_rows_per_file=max_rows_per_file,
+            engine=engine,
         )
         prog_cb(100)
-        summary = f"Converted TXT -> XLSX in {time.perf_counter() - t_all:.2f}s!\nSaved: {xlsx_path}"
+        joined = "\n".join(parts)
+        summary = f"Converted to XLSX ({engine}) in {time.perf_counter() - t_all:.2f}s!\nSaved ({len(parts)} file(s)):\n{joined}"
         log_cb(summary.replace("\n", " | "))
         done_cb(True, summary)
     except Exception as e:
@@ -424,8 +554,8 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger — Eng. Ahmed Bahgat")
-        self.geometry("780x630")
+        self.title("Weekly Report Merger v5 — Eng. Ahmed Bahgat")
+        self.geometry("800x650")
         self.configure(bg="#F8FAFC")
 
         self.prev_var = tk.StringVar()
@@ -433,66 +563,51 @@ class App(tk.Tk):
         self.new_out_var = tk.StringVar()
         self.master_var = tk.StringVar()
         self.out_var = tk.StringVar()
+        self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
 
-        pad = {"padx": 14, "pady": 5}
+        pad = {"padx": 14, "pady": 4}
         tk.Label(
             self,
-            text="Weekly Report Merger (Stage 1: Export New | Stage 2: Full Book6 Merge)",
+            text="Weekly Report Merger v5 (Parquet/TXT Fast Merge + Safe XLSX Converter)",
             font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
-        ).pack(pady=(12, 6))
+        ).pack(pady=(10, 4))
 
-        self._file_row("Last Week File (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
-        self._file_row("Current Week File (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
-        self._file_row("Stage 1 — New Rows Output (.txt fast / .xlsx):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
-        self._file_row("Stage 2 — Master File for New Rows (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
-        self._file_row("Stage 2 — Final Merged Output (.txt fast / .xlsx):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
+        self._file_row("Last Week File (.parquet / .xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
+        self._file_row("Current Week File (.xlsx / .xlsb / .txt / .parquet):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
+        self._file_row("Stage 1 — New Rows Output (.parquet / .txt / .xlsx):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
+        self._file_row("Stage 2 — Master File for New Rows (.xlsx / .xlsb / .txt / .parquet):", self.master_var, self._pick_master).pack(fill="x", **pad)
+        self._file_row("Stage 2 — Final Merged Output (.parquet fast / .txt / .xlsx):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
+
+        opt_row = tk.Frame(self, bg="#F8FAFC")
+        opt_row.pack(fill="x", padx=14, pady=4)
+        tk.Label(opt_row, text="XLSX Converter Engine:", bg="#F8FAFC", fg="#334155").pack(side="left")
+        ttk.Combobox(opt_row, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=14).pack(side="left", padx=6)
 
         btn_row = tk.Frame(self, bg="#F8FAFC")
-        btn_row.pack(pady=10)
+        btn_row.pack(pady=8)
 
         self.extract_btn = tk.Button(
-            btn_row,
-            text="1. Export New Only",
-            font=("Segoe UI", 10, "bold"),
-            bg="#0F766E",
-            fg="white",
-            relief="flat",
-            padx=16,
-            pady=8,
-            command=self._start_extract_new,
+            btn_row, text="1. Export New Only", font=("Segoe UI", 10, "bold"),
+            bg="#0F766E", fg="white", relief="flat", padx=14, pady=8, command=self._start_extract_new
         )
-        self.extract_btn.pack(side="left", padx=6)
+        self.extract_btn.pack(side="left", padx=5)
 
         self.run_btn = tk.Button(
-            btn_row,
-            text="2. Run Full Merge",
-            font=("Segoe UI", 10, "bold"),
-            bg="#2563EB",
-            fg="white",
-            relief="flat",
-            padx=16,
-            pady=8,
-            command=self._start_merge,
+            btn_row, text="2. Run Full Merge", font=("Segoe UI", 10, "bold"),
+            bg="#2563EB", fg="white", relief="flat", padx=14, pady=8, command=self._start_merge
         )
-        self.run_btn.pack(side="left", padx=6)
+        self.run_btn.pack(side="left", padx=5)
 
         self.convert_btn = tk.Button(
-            btn_row,
-            text="3. Convert TXT -> XLSX",
-            font=("Segoe UI", 10, "bold"),
-            bg="#475569",
-            fg="white",
-            relief="flat",
-            padx=16,
-            pady=8,
-            command=self._start_convert_txt,
+            btn_row, text="3. Convert to XLSX (Chunks)", font=("Segoe UI", 10, "bold"),
+            bg="#475569", fg="white", relief="flat", padx=14, pady=8, command=self._start_convert
         )
-        self.convert_btn.pack(side="left", padx=6)
+        self.convert_btn.pack(side="left", padx=5)
 
         self.prog = ttk.Progressbar(self, mode="determinate", maximum=100)
-        self.prog.pack(fill="x", padx=16, pady=(0, 8))
+        self.prog.pack(fill="x", padx=16, pady=(0, 6))
 
         self.log = tk.Text(self, height=10, bg="white", fg="#1E293B", font=("Consolas", 9), state="disabled")
         self.log.pack(fill="both", expand=True, padx=16, pady=(0, 14))
@@ -507,32 +622,33 @@ class App(tk.Tk):
         return frame
 
     def _pick_prev(self):
-        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.csv *.txt"), ("All Files", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Reports", "*.parquet *.xlsb *.xlsx *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.prev_var.set(p)
 
     def _pick_curr(self):
-        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsx *.xlsb *.csv *.txt"), ("All Files", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsx *.xlsb *.parquet *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.curr_var.set(p)
             base = os.path.splitext(p)[0]
+            default_ext = ".parquet" if HAS_PYARROW else ".txt"
             if not self.new_out_var.get():
-                self.new_out_var.set(f"{base}_New_Only.txt")
+                self.new_out_var.set(f"{base}_New_Only{default_ext}")
             if not self.out_var.get():
-                self.out_var.set(f"{base}_Merged.txt")
+                self.out_var.set(f"{base}_Merged{default_ext}")
 
     def _pick_new_out(self):
-        p = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
+        p = filedialog.asksaveasfilename(defaultextension=".parquet", filetypes=[("Parquet (Fastest)", "*.parquet"), ("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
         if p:
             self.new_out_var.set(p)
 
     def _pick_master(self):
-        p = filedialog.askopenfilename(filetypes=[("Master Excel/Text", "*.xlsx *.xlsb *.csv *.txt"), ("All Files", "*.*")])
+        p = filedialog.askopenfilename(filetypes=[("Master", "*.xlsx *.xlsb *.parquet *.csv *.txt"), ("All Files", "*.*")])
         if p:
             self.master_var.set(p)
 
     def _pick_out(self):
-        p = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
+        p = filedialog.asksaveasfilename(defaultextension=".parquet", filetypes=[("Parquet (Fastest)", "*.parquet"), ("Tab-Delimited TXT", "*.txt"), ("Excel Workbook", "*.xlsx")])
         if p:
             self.out_var.set(p)
 
@@ -593,11 +709,11 @@ class App(tk.Tk):
             daemon=True,
         ).start()
 
-    def _start_convert_txt(self):
-        txt_p = filedialog.askopenfilename(filetypes=[("Tab-Delimited TXT", "*.txt"), ("All Files", "*.*")])
-        if not txt_p:
+    def _start_convert(self):
+        src_p = filedialog.askopenfilename(filetypes=[("Parquet / TXT", "*.parquet *.txt"), ("All Files", "*.*")])
+        if not src_p:
             return
-        default_xlsx = os.path.splitext(txt_p)[0] + ".xlsx"
+        default_xlsx = os.path.splitext(src_p)[0] + ".xlsx"
         xlsx_p = filedialog.asksaveasfilename(
             initialfile=os.path.basename(default_xlsx),
             defaultextension=".xlsx",
@@ -605,11 +721,12 @@ class App(tk.Tk):
         )
         if not xlsx_p:
             return
+        engine = self.engine_var.get()
         self._set_buttons(False)
         self.prog.configure(value=0)
         threading.Thread(
-            target=convert_txt_to_xlsx,
-            args=(txt_p, xlsx_p, self._append_log, self._set_prog, self._done),
+            target=convert_file_to_xlsx,
+            args=(src_p, xlsx_p, self._append_log, self._set_prog, self._done, 60000, engine),
             daemon=True,
         ).start()
 
