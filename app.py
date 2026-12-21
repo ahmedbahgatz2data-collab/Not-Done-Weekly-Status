@@ -1,11 +1,27 @@
 import os
+import time
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import openpyxl
 from python_calamine import CalamineWorkbook
 
-BOOK6_TEMPLATE_HEADERS = ['Zpart', 'ZSupplier', 'Z Company Latest', 'Product Line', 'DataSheet', 'PartID', 'Lifecycle', 'Pri', '&& ', 'Flag', 'rep', 'XX', 'XX', 'LW-Status', 'Status', 'Tool', 'Side', 'Mapping', 'Module Name', 'Final Status', 'Final Comment', 'Final Status', 'Comment', 'URLs', 'PartID', 'ZPartNumber', 'ZCompanyName', 'LatestCompany', 'CompanyLC', 'ZLC', 'LastTimeBuyDate', 'LastShipDate', 'EndOfSupportDate', 'Obsolescence date', 'LC-change-Date', 'SourceType', 'ZURLSource', 'OnlineSource', 'OnlineSource', 'RevisionID', 'ProccessingDate', 'LastCheckDate', 'Comment', 'Reason', 'FamilyBasePart', 'OtherSource', 'OfflineSource', 'OtherRevisionID', 'WebExtractorPart', 'SourceName', 'Distributer', 'SourceTypeDetail', 'MaskID', 'LCCode', 'LCCodeNew', 'LastKnown-date', 'Cs Status', 'LcCustomer', 'CSCount', 'WorkedBy', 'HistoryStatus', 'Family-ZLC', 'Mask LC', 'CreatedBy', 'CreatedDate', 'ModifiedBy', 'ModifiedDate', 'FamilyName', 'OnlineURL', 'LocalURL', 'ProductName', 'Part Mask', 'PartCategory', 'PartStatus', 'PartCreatedDate', 'Common Signature', 'Part Signature', 'DatasheetOnline', 'DatasheetLocal', 'Status']
+try:
+    import xlsxwriter
+    HAS_XLSXWRITER = True
+except ImportError:
+    HAS_XLSXWRITER = False
+
+BOOK6_TEMPLATE_HEADERS = [
+    'Zpart', 'ZSupplier', 'Z Company Latest', 'Product Line', 'DataSheet', 'PartID', 'Lifecycle', 'Pri', '&& ', 'Flag',
+    'rep', 'XX', 'XX', 'LW-Status', 'Status', 'Tool', 'Side', 'Mapping', 'Module Name', 'Final Status',
+    'Final Comment', 'Final Status', 'Comment', 'URLs', 'PartID', 'ZPartNumber', 'ZCompanyName', 'LatestCompany', 'CompanyLC', 'ZLC',
+    'LastTimeBuyDate', 'LastShipDate', 'EndOfSupportDate', 'Obsolescence date', 'LC-change-Date', 'SourceType', 'ZURLSource', 'OnlineSource', 'OnlineSource', 'RevisionID',
+    'ProccessingDate', 'LastCheckDate', 'Comment', 'Reason', 'FamilyBasePart', 'OtherSource', 'OfflineSource', 'OtherRevisionID', 'WebExtractorPart', 'SourceName',
+    'Distributer', 'SourceTypeDetail', 'MaskID', 'LCCode', 'LCCodeNew', 'LastKnown-date', 'Cs Status', 'LcCustomer', 'CSCount', 'WorkedBy',
+    'HistoryStatus', 'Family-ZLC', 'Mask LC', 'CreatedBy', 'CreatedDate', 'ModifiedBy', 'ModifiedDate', 'FamilyName', 'OnlineURL', 'LocalURL',
+    'ProductName', 'Part Mask', 'PartCategory', 'PartStatus', 'PartCreatedDate', 'Common Signature', 'Part Signature', 'DatasheetOnline', 'DatasheetLocal', 'Status'
+]
 
 TARGET_LEN = len(BOOK6_TEMPLATE_HEADERS)  # 80 columns (A..CB)
 MASTER_START_IDX = 24  # Column Y (PartID)
@@ -13,154 +29,203 @@ FLAG_IDX = 9           # Column J (Flag)
 
 
 def norm_key(val):
-    if val is None:
+    if val is None or val == "":
         return ""
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        return str(int(val)) if val.is_integer() else str(val).strip()
     s = str(val).strip()
     if s.endswith(".0"):
         s = s[:-2]
     return s
 
 
-def read_sheet_rows(path, progress_cb=None, label=""):
+def read_sheet_rows_fast(path, log_cb=None, label=""):
+    """
+    Ultra-fast reader:
+    - Uses Rust-based python-calamine for BOTH .xlsx and .xlsb (10x-20x faster than openpyxl).
+    - Falls back to openpyxl only if calamine fails.
+    - Uses direct line splitting for .txt / .csv.
+    """
+    t0 = time.perf_counter()
     ext = os.path.splitext(path)[1].lower()
+
     if ext in (".txt", ".csv"):
         sep = "\t" if ext == ".txt" else ","
-        rows = []
         with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
-            for i, line in enumerate(f):
-                rows.append(line.rstrip("\r\n").split(sep))
-                if progress_cb and i % 25000 == 0:
-                    progress_cb(f"{label}: Read {i:,} rows...")
+            rows = [line.rstrip("\r\n").split(sep) for line in f]
+        if log_cb:
+            log_cb(f"{label}: Loaded {len(rows):,} rows in {time.perf_counter() - t0:.2f}s (text).")
         return rows
 
-    if ext == ".xlsb":
-        wb = CalamineWorkbook.from_path(path)
-        sheet_name = wb.sheet_names[0]
-        raw = wb.get_sheet_by_name(sheet_name).to_python()
-        if progress_cb:
-            progress_cb(f"{label}: Loaded {len(raw):,} rows from '{sheet_name}'.")
-        return [list(r) for r in raw]
+    if ext in (".xlsx", ".xlsb", ".xlsm", ".xls"):
+        try:
+            wb = CalamineWorkbook.from_path(path)
+            sheet_name = wb.sheet_names[0]
+            rows = wb.get_sheet_by_name(sheet_name).to_python()
+            if log_cb:
+                log_cb(f"{label}: Loaded {len(rows):,} rows from '{sheet_name}' in {time.perf_counter() - t0:.2f}s (calamine).")
+            return rows
+        except Exception as e:
+            if log_cb:
+                log_cb(f"{label}: Calamine fallback ({e}), using openpyxl...")
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     ws = wb.active
-    rows = []
-    for i, r in enumerate(ws.iter_rows(values_only=True)):
-        rows.append(list(r))
-        if progress_cb and i % 25000 == 0:
-            progress_cb(f"{label}: Read {i:,} rows...")
+    rows = list(ws.iter_rows(values_only=True))
     wb.close()
+    if log_cb:
+        log_cb(f"{label}: Loaded {len(rows):,} rows in {time.perf_counter() - t0:.2f}s (openpyxl).")
     return rows
 
 
-def duplicate_column_adjacent(header, rows, col_name="OnlineSource"):
+def write_rows_fast(out_path, header, rows, sheet_name="Sheet1", log_cb=None):
     """
-    Duplicates OnlineSource right next to itself in the Master file
-    with the exact same header name and cell values (no rows dropped).
+    Ultra-fast writer:
+    - .txt: buffered chunked writes (fastest possible).
+    - .xlsx: uses xlsxwriter (if installed, constant_memory mode) or openpyxl write_only.
     """
-    if col_name not in header:
-        return header, rows
-    idx = header.index(col_name)
-    new_header = list(header)
-    new_header.insert(idx + 1, header[idx])
+    t0 = time.perf_counter()
+    out_ext = os.path.splitext(out_path)[1].lower()
 
-    new_rows = []
+    if out_ext == ".txt":
+        with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
+            chunk = []
+            for r in rows:
+                chunk.append("\t".join("" if v is None else str(v) for v in r) + "\n")
+                if len(chunk) >= 5000:
+                    f.writelines(chunk)
+                    chunk.clear()
+            if chunk:
+                f.writelines(chunk)
+        if log_cb:
+            log_cb(f"Saved TXT ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s.")
+        return
+
+    if HAS_XLSXWRITER:
+        wb = xlsxwriter.Workbook(out_path, {"constant_memory": True})
+        ws = wb.add_worksheet(sheet_name)
+        ws.write_row(0, 0, ["" if v is None else v for v in header])
+        for r_idx, r in enumerate(rows, start=1):
+            ws.write_row(r_idx, 0, ["" if v is None else v for v in r])
+        wb.close()
+        if log_cb:
+            log_cb(f"Saved XLSX ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s (xlsxwriter).")
+        return
+
+    wb_out = openpyxl.Workbook(write_only=True)
+    ws_out = wb_out.create_sheet(title=sheet_name)
+    ws_out.append(header)
     for r in rows:
-        row_copy = list(r)
-        if len(row_copy) <= idx:
-            row_copy.extend([""] * (idx + 1 - len(row_copy)))
-        row_copy.insert(idx + 1, row_copy[idx])
-        new_rows.append(row_copy)
-    return new_header, new_rows
-
-
-def clean_val(v):
-    return "" if v is None else v
-
-
-def build_new_row(curr_row, master_row_dup):
-    out = [""] * TARGET_LEN
-    limit_curr = min(len(curr_row), MASTER_START_IDX)
-    for i in range(limit_curr):
-        out[i] = clean_val(curr_row[i])
-    out[FLAG_IDX] = "New"
-    if master_row_dup is not None:
-        max_copy = min(len(master_row_dup), TARGET_LEN - MASTER_START_IDX)
-        for j in range(max_copy):
-            out[MASTER_START_IDX + j] = clean_val(master_row_dup[j])
-    return out
+        ws_out.append(r)
+    wb_out.save(out_path)
+    wb_out.close()
+    if log_cb:
+        log_cb(f"Saved XLSX ({len(rows):,} rows) in {time.perf_counter() - t0:.2f}s (openpyxl).")
 
 
 def build_back_row(prev_row):
     out = [""] * TARGET_LEN
-    max_copy = min(len(prev_row), TARGET_LEN)
-    for i in range(max_copy):
-        out[i] = clean_val(prev_row[i])
+    n = min(len(prev_row), TARGET_LEN)
+    for i in range(n):
+        v = prev_row[i]
+        out[i] = "" if v is None else v
     out[FLAG_IDX] = "Back"
     return out
 
 
-def load_prev_map(prev_path, log_cb):
-    log_cb("Reading Last Week file...")
-    prev_rows = read_sheet_rows(prev_path, log_cb, "Last Week")
-    if not prev_rows:
-        raise ValueError("Last Week file is empty.")
-    prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
-    if "PartID" not in prev_header:
-        raise ValueError("Column 'PartID' not found in Last Week file.")
-    prev_pid_idx = prev_header.index("PartID")
+def build_new_row_fast(curr_row, master_row, os_idx):
+    """
+    Zero-copy duplication of OnlineSource on-the-fly:
+    - Keeps Current Week columns A..X (0..23) verbatim.
+    - Sets Flag = 'New' in Column J (index 9).
+    - Writes Master row verbatim starting at Column Y (index 24),
+      inserting OnlineSource duplicate right next to itself without
+      allocating a duplicate copy of the entire Master table in memory.
+    """
+    out = [""] * TARGET_LEN
+    lc = min(len(curr_row), MASTER_START_IDX)
+    for i in range(lc):
+        v = curr_row[i]
+        out[i] = "" if v is None else v
+    out[FLAG_IDX] = "New"
 
-    prev_map = {}
-    for r in prev_rows[1:]:
-        if not r:
-            continue
-        pid = norm_key(r[prev_pid_idx] if prev_pid_idx < len(r) else "")
-        if pid and pid not in prev_map:
-            prev_map[pid] = r
-    del prev_rows
-    log_cb(f"Indexed {len(prev_map):,} unique PartIDs from Last Week.")
-    return prev_map
+    if master_row is not None:
+        m_len = len(master_row)
+        dest = MASTER_START_IDX
+        if os_idx >= 0:
+            for j in range(m_len):
+                if dest >= TARGET_LEN:
+                    break
+                v = master_row[j]
+                val = "" if v is None else v
+                out[dest] = val
+                dest += 1
+                if j == os_idx and dest < TARGET_LEN:
+                    out[dest] = val
+                    dest += 1
+        else:
+            max_copy = min(m_len, TARGET_LEN - MASTER_START_IDX)
+            for j in range(max_copy):
+                v = master_row[j]
+                out[MASTER_START_IDX + j] = "" if v is None else v
 
-
-def load_curr_rows(curr_path, log_cb):
-    log_cb("Reading Current Week file...")
-    curr_rows = read_sheet_rows(curr_path, log_cb, "Current Week")
-    if not curr_rows:
-        raise ValueError("Current Week file is empty.")
-    curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
-    if "PartID" not in curr_header:
-        raise ValueError("Column 'PartID' not found in Current Week file.")
-    curr_pid_idx = curr_header.index("PartID")
-    return curr_header, curr_pid_idx, curr_rows[1:]
+    return out
 
 
 def run_extract_new(prev_path, curr_path, new_out_path, log_cb, prog_cb, done_cb):
-    """
-    Stage 1: Compare Last Week vs Current Week and export New rows
-    (plus a companion *_PartIDs.txt list for easy DB pulling).
-    """
+    t_all = time.perf_counter()
     try:
-        prev_map = load_prev_map(prev_path, log_cb)
-        curr_header, curr_pid_idx, curr_data = load_curr_rows(curr_path, log_cb)
+        prev_rows = read_sheet_rows_fast(prev_path, log_cb, "Last Week")
+        if not prev_rows:
+            raise ValueError("Last Week file is empty.")
+        prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
+        if "PartID" not in prev_header:
+            raise ValueError("Column 'PartID' not found in Last Week file.")
+        prev_pid_idx = prev_header.index("PartID")
+
+        # Only store a set of PartIDs for Stage 1 (minimal memory, ultra-fast)
+        prev_pids = set()
+        for r in prev_rows[1:]:
+            if r and prev_pid_idx < len(r):
+                pid = norm_key(r[prev_pid_idx])
+                if pid:
+                    prev_pids.add(pid)
+        del prev_rows
+        log_cb(f"Indexed {len(prev_pids):,} unique PartIDs from Last Week.")
+        prog_cb(30)
+
+        curr_rows = read_sheet_rows_fast(curr_path, log_cb, "Current Week")
+        if not curr_rows:
+            raise ValueError("Current Week file is empty.")
+        curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
+        if "PartID" not in curr_header:
+            raise ValueError("Column 'PartID' not found in Current Week file.")
+        curr_pid_idx = curr_header.index("PartID")
+        curr_data = curr_rows[1:]
+        del curr_rows
+        prog_cb(55)
 
         new_rows = []
         new_pids = []
         seen_new_pids = set()
+        seen_curr_pids = set()
         back_count = 0
         dup_curr_count = 0
-        seen_curr_pids = set()
-        total = max(len(curr_data), 1)
 
-        for idx, r in enumerate(curr_data, start=1):
+        for r in curr_data:
             if not r:
                 continue
-            pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
+            pid = norm_key(r[curr_pid_idx]) if curr_pid_idx < len(r) else ""
             if pid:
                 if pid in seen_curr_pids:
                     dup_curr_count += 1
                 else:
                     seen_curr_pids.add(pid)
 
-            if pid and pid in prev_map:
+            if pid and pid in prev_pids:
                 back_count += 1
             else:
                 new_rows.append(r)
@@ -168,32 +233,17 @@ def run_extract_new(prev_path, curr_path, new_out_path, log_cb, prog_cb, done_cb
                     seen_new_pids.add(pid)
                     new_pids.append(pid)
 
-            if idx % 10000 == 0:
-                prog_cb((idx / total) * 80)
-                log_cb(f"Compared {idx:,} / {total:,} rows...")
-
-        out_ext = os.path.splitext(new_out_path)[1].lower()
-        if out_ext == ".txt":
-            with open(new_out_path, "w", encoding="utf-8-sig", newline="") as f:
-                f.write("\t".join("" if v is None else str(v) for v in curr_header) + "\n")
-                for r in new_rows:
-                    f.write("\t".join("" if v is None else str(v) for v in r) + "\n")
-        else:
-            wb_out = openpyxl.Workbook(write_only=True)
-            ws_out = wb_out.create_sheet(title="New_Rows")
-            ws_out.append(curr_header)
-            for r in new_rows:
-                ws_out.append([clean_val(v) for v in r])
-            wb_out.save(new_out_path)
-            wb_out.close()
+        prog_cb(75)
+        write_rows_fast(new_out_path, curr_header, new_rows, sheet_name="New_Rows", log_cb=log_cb)
 
         ids_path = os.path.splitext(new_out_path)[0] + "_PartIDs.txt"
         with open(ids_path, "w", encoding="utf-8") as f:
             f.write("\n".join(new_pids))
 
         prog_cb(100)
+        elapsed = time.perf_counter() - t_all
         summary = (
-            f"Stage 1 Complete!\n"
+            f"Stage 1 Complete in {elapsed:.2f}s!\n"
             f"Total Current: {len(curr_data):,} | Back: {back_count:,} | "
             f"New Rows: {len(new_rows):,} | Unique New PartIDs: {len(new_pids):,}\n"
             f"Duplicate PartIDs in Current: {dup_curr_count:,}\n"
@@ -207,92 +257,101 @@ def run_extract_new(prev_path, curr_path, new_out_path, log_cb, prog_cb, done_cb
 
 
 def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done_cb):
-    """
-    Stage 2: Full merge using Last Week (Back), Master after duplicating
-    OnlineSource adjacent (New starting at Col Y), and Book6 header.
-    """
+    t_all = time.perf_counter()
     try:
-        prev_map = load_prev_map(prev_path, log_cb)
+        # 1. Read Current Week first so we know which PartIDs we actually need (saves huge RAM & time!)
+        curr_rows = read_sheet_rows_fast(curr_path, log_cb, "Current Week")
+        if not curr_rows:
+            raise ValueError("Current Week file is empty.")
+        curr_header = [str(h).strip() if h is not None else "" for h in curr_rows[0]]
+        if "PartID" not in curr_header:
+            raise ValueError("Column 'PartID' not found in Current Week file.")
+        curr_pid_idx = curr_header.index("PartID")
+        curr_data = curr_rows[1:]
+        del curr_rows
 
+        needed_pids = set()
+        curr_pids_list = []
+        for r in curr_data:
+            pid = norm_key(r[curr_pid_idx]) if (r and curr_pid_idx < len(r)) else ""
+            curr_pids_list.append(pid)
+            if pid:
+                needed_pids.add(pid)
+        prog_cb(20)
+
+        # 2. Read Last Week and index ONLY needed PartIDs
+        prev_rows = read_sheet_rows_fast(prev_path, log_cb, "Last Week")
+        if not prev_rows:
+            raise ValueError("Last Week file is empty.")
+        prev_header = [str(h).strip() if h is not None else "" for h in prev_rows[0]]
+        if "PartID" not in prev_header:
+            raise ValueError("Column 'PartID' not found in Last Week file.")
+        prev_pid_idx = prev_header.index("PartID")
+
+        prev_map = {}
+        for r in prev_rows[1:]:
+            if r and prev_pid_idx < len(r):
+                pid = norm_key(r[prev_pid_idx])
+                if pid in needed_pids and pid not in prev_map:
+                    prev_map[pid] = r
+        del prev_rows
+        log_cb(f"Indexed {len(prev_map):,} matching PartIDs from Last Week.")
+        prog_cb(45)
+
+        # 3. Read Master and index ONLY New PartIDs (not in prev_map)
+        new_needed_pids = needed_pids - prev_map.keys()
         master_map = {}
-        missing_master_pids = []
-        if master_path:
-            log_cb("Reading Master file (LCMasterInput)...")
-            master_rows = read_sheet_rows(master_path, log_cb, "Master")
+        os_idx = -1
+        if master_path and new_needed_pids:
+            master_rows = read_sheet_rows_fast(master_path, log_cb, "Master")
             if not master_rows:
                 raise ValueError("Master file is empty.")
             master_header = [str(h).strip() if h is not None else "" for h in master_rows[0]]
             if "PartID" not in master_header:
                 raise ValueError("Column 'PartID' not found in Master file.")
-
-            m_data_rows = master_rows[1:]
-            master_header, m_data_rows = duplicate_column_adjacent(
-                master_header, m_data_rows, "OnlineSource"
-            )
             m_pid_idx = master_header.index("PartID")
+            os_idx = master_header.index("OnlineSource") if "OnlineSource" in master_header else -1
 
-            for r in m_data_rows:
-                if not r:
-                    continue
-                pid = norm_key(r[m_pid_idx] if m_pid_idx < len(r) else "")
-                if pid and pid not in master_map:
-                    master_map[pid] = r
-
-            del master_rows, m_data_rows
+            for r in master_rows[1:]:
+                if r and m_pid_idx < len(r):
+                    pid = norm_key(r[m_pid_idx])
+                    if pid in new_needed_pids and pid not in master_map:
+                        master_map[pid] = r
+            del master_rows
             log_cb(
-                f"Indexed {len(master_map):,} unique PartIDs from Master "
-                f"({len(master_header)} cols after duplicating OnlineSource adjacent)."
+                f"Indexed {len(master_map):,} matching New PartIDs from Master "
+                f"(OnlineSource col idx: {os_idx}, duplicated on-the-fly)."
             )
+        prog_cb(65)
 
-        curr_header, curr_pid_idx, curr_data = load_curr_rows(curr_path, log_cb)
-
-        out_header = list(BOOK6_TEMPLATE_HEADERS)
+        # 4. Build merged rows in memory (fast, linear)
+        t_merge = time.perf_counter()
+        out_rows = []
         matched_count = 0
         new_count = 0
         master_matched = 0
+        missing_master_pids = []
         seen_missing = set()
-        total = max(len(curr_data), 1)
 
-        def process_row(r):
-            nonlocal matched_count, new_count, master_matched
-            pid = norm_key(r[curr_pid_idx] if curr_pid_idx < len(r) else "")
-
+        for r, pid in zip(curr_data, curr_pids_list):
             if pid and pid in prev_map:
                 matched_count += 1
-                return build_back_row(prev_map[pid])
+                out_rows.append(build_back_row(prev_map[pid]))
+            else:
+                new_count += 1
+                m_row = master_map.get(pid) if (master_path and pid) else None
+                if m_row is not None:
+                    master_matched += 1
+                elif master_path and pid and pid not in seen_missing:
+                    seen_missing.add(pid)
+                    missing_master_pids.append(pid)
+                out_rows.append(build_new_row_fast(r, m_row, os_idx))
 
-            new_count += 1
-            m_row = master_map.get(pid) if (master_path and pid) else None
-            if m_row is not None:
-                master_matched += 1
-            elif master_path and pid and pid not in seen_missing:
-                seen_missing.add(pid)
-                missing_master_pids.append(pid)
-            return build_new_row(r, m_row)
+        log_cb(f"Merged {len(out_rows):,} rows in {time.perf_counter() - t_merge:.2f}s.")
+        prog_cb(80)
 
-        out_ext = os.path.splitext(out_path)[1].lower()
-        if out_ext == ".txt":
-            with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
-                f.write("\t".join("" if v is None else str(v) for v in out_header) + "\n")
-                for idx, r in enumerate(curr_data, start=1):
-                    row_out = process_row(r)
-                    f.write("\t".join("" if v is None else str(v) for v in row_out) + "\n")
-                    if idx % 10000 == 0:
-                        prog_cb((idx / total) * 100)
-                        log_cb(f"Processed {idx:,} / {total:,} rows...")
-        else:
-            wb_out = openpyxl.Workbook(write_only=True)
-            ws_out = wb_out.create_sheet(title="Sheet1")
-            ws_out.append(out_header)
-
-            for idx, r in enumerate(curr_data, start=1):
-                ws_out.append(process_row(r))
-                if idx % 10000 == 0:
-                    prog_cb((idx / total) * 100)
-                    log_cb(f"Processed {idx:,} / {total:,} rows...")
-
-            wb_out.save(out_path)
-            wb_out.close()
+        # 5. Fast write
+        write_rows_fast(out_path, BOOK6_TEMPLATE_HEADERS, out_rows, sheet_name="Sheet1", log_cb=log_cb)
 
         missing_note = ""
         if missing_master_pids:
@@ -302,8 +361,9 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
             missing_note = f" | Missing in Master: {len(missing_master_pids):,} (saved: {miss_path})"
 
         prog_cb(100)
+        elapsed = time.perf_counter() - t_all
         summary = (
-            f"Merge Completed Successfully!\n"
+            f"Merge Completed in {elapsed:.2f}s!\n"
             f"Total Rows: {matched_count + new_count:,} | "
             f"Back: {matched_count:,} | "
             f"New: {new_count:,} (Matched in Master: {master_matched:,}){missing_note}"
@@ -318,7 +378,7 @@ def run_merge(prev_path, curr_path, master_path, out_path, log_cb, prog_cb, done
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger (Fast Engine) — Eng. Ahmed Bahgat")
         self.geometry("780x590")
         self.configure(bg="#F8FAFC")
 
@@ -331,7 +391,7 @@ class App(tk.Tk):
         pad = {"padx": 14, "pady": 5}
         tk.Label(
             self,
-            text="Weekly Report Merger (Stage 1: Export New | Stage 2: Full Book6 Merge)",
+            text="Weekly Report Merger — Fast Engine (Calamine + On-the-Fly Merge)",
             font=("Segoe UI", 12, "bold"),
             bg="#F8FAFC",
             fg="#0F172A",
@@ -339,9 +399,9 @@ class App(tk.Tk):
 
         self._file_row("Last Week File (.xlsb / .xlsx / .txt):", self.prev_var, self._pick_prev).pack(fill="x", **pad)
         self._file_row("Current Week File (.xlsx / .xlsb / .txt):", self.curr_var, self._pick_curr).pack(fill="x", **pad)
-        self._file_row("Stage 1 — New Rows Output (.xlsx or .txt):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
+        self._file_row("Stage 1 — New Rows Output (.xlsx or .txt — .txt is fastest):", self.new_out_var, self._pick_new_out, save=True).pack(fill="x", **pad)
         self._file_row("Stage 2 — Master File for New Rows (.xlsx / .xlsb / .txt):", self.master_var, self._pick_master).pack(fill="x", **pad)
-        self._file_row("Stage 2 — Final Merged Output (.xlsx or .txt):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
+        self._file_row("Stage 2 — Final Merged Output (.xlsx or .txt — .txt is fastest):", self.out_var, self._pick_out, save=True).pack(fill="x", **pad)
 
         btn_row = tk.Frame(self, bg="#F8FAFC")
         btn_row.pack(pady=10)
