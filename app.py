@@ -35,6 +35,7 @@ BOOK6_TEMPLATE_HEADERS = [
 
 TARGET_LEN = len(BOOK6_TEMPLATE_HEADERS)  # 80 columns (A..CB)
 MASTER_START_IDX = 24  # Column Y (PartID)
+PRI_COL_IDX = 7        # Column H (Pri)
 FLAG_IDX = 9           # Column J (Flag)
 STATUS_COL_IDX = 14    # Column O (Status)
 TOOL_COL_IDX = 15      # Column P (Tool)
@@ -280,6 +281,7 @@ def write_xlsx_single_atomic(
     prog_start=75,
     prog_end=99,
     engine="xlsxwriter",
+    summary_rows=None,
 ):
     t0 = time.perf_counter()
     total = len(rows)
@@ -318,6 +320,35 @@ def write_xlsx_single_atomic(
                     log_cb(f"Writing XLSX: {idx:,}/{total:,} ({rate:,.0f} rows/s | ETA {eta:.0f}s)")
                 if prog_cb and total > 0:
                     prog_cb(prog_start + (idx / total) * (prog_end - prog_start))
+        if summary_rows:
+            ws_sum = wb.add_worksheet("Summary")
+            hdr_top = wb.add_format({"bold": True, "align": "center", "valign": "vcenter", "bg_color": "#1E293B", "font_color": "#FFFFFF", "border": 1})
+            hdr_sub = wb.add_format({"bold": True, "align": "center", "bg_color": "#E2E8F0", "font_color": "#0F172A", "border": 1})
+            num_fmt = wb.add_format({"num_format": "#,##0", "border": 1, "align": "right"})
+            txt_fmt = wb.add_format({"border": 1, "align": "left"})
+            tot_txt_fmt = wb.add_format({"bold": True, "bg_color": "#F1F5F9", "border": 1, "align": "left"})
+            tot_num_fmt = wb.add_format({"bold": True, "bg_color": "#F1F5F9", "num_format": "#,##0", "border": 1, "align": "right"})
+
+            ws_sum.merge_range(0, 2, 0, 4, "Total", hdr_top)
+            ws_sum.merge_range(0, 5, 0, 7, "Pri", hdr_top)
+            sub_headers = ["Date", "SourceType", "Grand Total", "BACK", "New", "Grand Total", "BACK", "New"]
+            ws_sum.write_row(1, 0, sub_headers, hdr_sub)
+
+            for r_i, srow in enumerate(summary_rows, start=2):
+                is_gt = (srow[1] == "Grand Total")
+                t_f = tot_txt_fmt if is_gt else txt_fmt
+                n_f = tot_num_fmt if is_gt else num_fmt
+                ws_sum.write(r_i, 0, srow[0], t_f)
+                ws_sum.write(r_i, 1, srow[1], t_f)
+                for c_i in range(2, 8):
+                    ws_sum.write_number(r_i, c_i, srow[c_i], n_f)
+
+            ws_sum.set_column(0, 0, 14)
+            ws_sum.set_column(1, 1, 16)
+            ws_sum.set_column(2, 7, 13)
+            if log_cb:
+                log_cb("Added styled 'Summary' tab (Total & Pri by SourceType).")
+
         if log_cb:
             log_cb("Finalizing single XLSX file...")
         wb.close()
@@ -341,6 +372,12 @@ def write_xlsx_single_atomic(
                 log_cb(f"Appended {idx:,}/{total:,} rows ({time.perf_counter() - t0:.1f}s)...")
             if prog_cb and total > 0:
                 prog_cb(prog_start + (idx / total) * (prog_end - prog_start))
+    if summary_rows:
+        ws_sum = wb_out.create_sheet(title="Summary")
+        ws_sum.append(["", "", "Total", "", "", "Pri", "", ""])
+        ws_sum.append(["Date", "SourceType", "Grand Total", "BACK", "New", "Grand Total", "BACK", "New"])
+        for srow in summary_rows:
+            ws_sum.append(srow)
     if log_cb:
         log_cb("Compressing & saving single XLSX file...")
     wb_out.save(tmp_path)
@@ -481,6 +518,88 @@ def apply_tool_mapping_workbook(rows, tool_mapping_path, mode="fill_blanks", log
     return rows
 
 
+
+
+
+
+def compute_summary_rows(rows, report_date=None):
+    """
+    Computes pivot-like Summary sheet from final Book6 rows:
+    Groups SourceType (col AJ) into: Datasheet, Website, Part List, Others.
+    Splits counts into Total (Grand Total / BACK / New) and Pri (Pri non-empty / ==1 / Truthy).
+    """
+    if report_date is None:
+        report_date = datetime.date.today().strftime("%m/%d/%Y")
+
+    buckets = ["Datasheet", "Website", "Part List", "Others"]
+    stats = {
+        b: {"t_back": 0, "t_new": 0, "p_back": 0, "p_new": 0}
+        for b in buckets
+    }
+
+    for r in rows:
+        # SourceType bucket (col AJ, idx 35)
+        st_raw = str(r[SOURCE_TYPE_IDX]).strip() if len(r) > SOURCE_TYPE_IDX and r[SOURCE_TYPE_IDX] is not None else ""
+        st_cf = st_raw.casefold()
+        if st_cf == "datasheet":
+            b = "Datasheet"
+        elif st_cf == "website":
+            b = "Website"
+        elif st_cf == "part list":
+            b = "Part List"
+        else:
+            b = "Others"
+
+        # Flag (col J, idx 9)
+        flag_cf = str(r[FLAG_IDX]).strip().casefold() if len(r) > FLAG_IDX and r[FLAG_IDX] is not None else ""
+        is_back = (flag_cf == "back")
+        is_new = (flag_cf == "new")
+
+        # Pri (col H, idx 7): considered Pri when non-empty and not 0 / false / no
+        pri_raw = r[PRI_COL_IDX] if len(r) > PRI_COL_IDX else ""
+        if isinstance(pri_raw, bool):
+            is_pri = pri_raw
+        elif isinstance(pri_raw, (int, float)):
+            is_pri = (pri_raw != 0)
+        else:
+            p_str = str(pri_raw).strip().casefold() if pri_raw is not None else ""
+            is_pri = p_str not in ("", "0", "0.0", "false", "no", "none", "nan")
+
+        if is_back:
+            stats[b]["t_back"] += 1
+            if is_pri:
+                stats[b]["p_back"] += 1
+        elif is_new:
+            stats[b]["t_new"] += 1
+            if is_pri:
+                stats[b]["p_new"] += 1
+        else:
+            # Count towards total if neither explicit BACK nor New
+            pass
+
+    summary_rows = []
+    gt_tb = gt_tn = gt_pb = gt_pn = 0
+    for b in buckets:
+        s = stats[b]
+        t_tot = s["t_back"] + s["t_new"]
+        p_tot = s["p_back"] + s["p_new"]
+        summary_rows.append([report_date, b, t_tot, s["t_back"], s["t_new"], p_tot, s["p_back"], s["p_new"]])
+        gt_tb += s["t_back"]
+        gt_tn += s["t_new"]
+        gt_pb += s["p_back"]
+        gt_pn += s["p_new"]
+
+    summary_rows.append([
+        report_date,
+        "Grand Total",
+        gt_tb + gt_tn,
+        gt_tb,
+        gt_tn,
+        gt_pb + gt_pn,
+        gt_pb,
+        gt_pn,
+    ])
+    return summary_rows
 
 
 def apply_status_rules(rows, log_cb=None):
@@ -833,6 +952,13 @@ def run_pipeline(
                 f.write("\n".join(missing_master_pids))
             log_cb(f"Missing in Master: {len(missing_master_pids):,} (saved: {miss_path})")
 
+        summary_rows = compute_summary_rows(out_rows)
+        gt = summary_rows[-1]
+        log_cb(
+            f"Summary -> Total={gt[2]:,} (BACK={gt[3]:,}, New={gt[4]:,}) | "
+            f"Pri={gt[5]:,} (BACK={gt[6]:,}, New={gt[7]:,})"
+        )
+
         write_xlsx_single_atomic(
             out_xlsx_path,
             BOOK6_TEMPLATE_HEADERS,
@@ -843,6 +969,7 @@ def run_pipeline(
             prog_start=75,
             prog_end=99,
             engine=engine,
+            summary_rows=summary_rows,
         )
 
         prog_cb(100)
@@ -863,7 +990,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v12 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v13 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -888,7 +1015,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v12 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v13 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1071,7 +1198,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v12", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v13", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
