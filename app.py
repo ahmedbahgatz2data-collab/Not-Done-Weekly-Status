@@ -36,7 +36,11 @@ BOOK6_TEMPLATE_HEADERS = [
 TARGET_LEN = len(BOOK6_TEMPLATE_HEADERS)  # 80 columns (A..CB)
 MASTER_START_IDX = 24  # Column Y (PartID)
 FLAG_IDX = 9           # Column J (Flag)
+STATUS_COL_IDX = 14    # Column O (Status)
 TOOL_COL_IDX = 15      # Column P (Tool)
+ZLC_COL_IDX = 29       # Column AD (ZLC)
+SOURCE_TYPE_IDX = 35   # Column AJ (SourceType)
+LAST_CHECK_IDX = 41    # Column AP (LastCheckDate)
 MAPPING_COL_IDX = 17   # Column R (Mapping)
 MODULE_COL_IDX = 18    # Column S (Module Name)
 ZCOMP_COL_IDX = 26     # Column AA (ZCompanyName)
@@ -225,7 +229,8 @@ def write_txt_rows(out_path, header, rows, log_cb=None):
     with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
         f.write("\t".join("" if v is None else str(v) for v in header) + "\n")
         chunk = []
-        for r in rows:
+        total = len(rows)
+        for idx, r in enumerate(rows, start=1):
             vals = [_cell_to_text_raw(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES)) for c in range(len(header))]
             chunk.append("\t".join(vals) + "\n")
             if len(chunk) >= 5000:
@@ -472,6 +477,82 @@ def apply_tool_mapping_workbook(rows, tool_mapping_path, mode="fill_blanks", log
         log_cb(
             f"Tool Mapping applied ({mode}): Tool(P) updated={tool_hits:,}, "
             f"Mapping/Module(R,S) updated={map_hits:,} in {time.perf_counter() - t0:.2f}s."
+        )
+    return rows
+
+
+
+
+def apply_status_rules(rows, log_cb=None):
+    """
+    Applies Status classification rule to ALL rows (New & Back) -> Column O (idx 14):
+      1. If 0 <= (Today - LastCheckDate).days <= 14 -> "Done"
+      2. Else if ZLC (col AD) == "Obsolete" -> "Obs"
+      3. Else inspect SourceType (col AJ):
+         - Contact, PCN, PDN -> "OutScope"
+         - Datasheet, Other Document, Part List, Direct Feed -> "NotDone|Other"
+         - Website -> "NotDone|Site"
+         - Empty / other -> leave Column O as is
+    """
+    t0 = time.perf_counter()
+    today = datetime.date.today()
+
+    outscope_types = {"contact", "pcn", "pdn"}
+    other_types = {"datasheet", "other document", "part list", "direct feed"}
+
+    counts = {
+        "Done": 0,
+        "Obs": 0,
+        "OutScope": 0,
+        "NotDone|Other": 0,
+        "NotDone|Site": 0,
+        "Unchanged": 0,
+    }
+
+    for r in rows:
+        if len(r) <= LAST_CHECK_IDX:
+            counts["Unchanged"] += 1
+            continue
+
+        # 1. Check LastCheckDate (col AP)
+        lc_dt = parse_date_value(r[LAST_CHECK_IDX])
+        if lc_dt is not None:
+            diff_days = (today - lc_dt.date()).days
+            if 0 <= diff_days <= 14:
+                r[STATUS_COL_IDX] = "Done"
+                counts["Done"] += 1
+                continue
+
+        # 2. Check ZLC (col AD)
+        zlc_val = str(r[ZLC_COL_IDX]).strip().casefold() if r[ZLC_COL_IDX] is not None else ""
+        if zlc_val == "obsolete":
+            r[STATUS_COL_IDX] = "Obs"
+            counts["Obs"] += 1
+            continue
+
+        # 3. Check SourceType (col AJ)
+        st_val = str(r[SOURCE_TYPE_IDX]).strip().casefold() if r[SOURCE_TYPE_IDX] is not None else ""
+        if not st_val:
+            counts["Unchanged"] += 1
+            continue
+        if st_val in outscope_types:
+            r[STATUS_COL_IDX] = "OutScope"
+            counts["OutScope"] += 1
+        elif st_val in other_types:
+            r[STATUS_COL_IDX] = "NotDone|Other"
+            counts["NotDone|Other"] += 1
+        elif st_val == "website":
+            r[STATUS_COL_IDX] = "NotDone|Site"
+            counts["NotDone|Site"] += 1
+        else:
+            counts["Unchanged"] += 1
+
+    if log_cb:
+        log_cb(
+            f"Status rules applied (Col O) in {time.perf_counter() - t0:.2f}s: "
+            f"Done={counts['Done']:,}, Obs={counts['Obs']:,}, OutScope={counts['OutScope']:,}, "
+            f"NotDone|Other={counts['NotDone|Other']:,}, NotDone|Site={counts['NotDone|Site']:,}, "
+            f"Unchanged={counts['Unchanged']:,}."
         )
     return rows
 
@@ -737,6 +818,9 @@ def run_pipeline(
 
         if extra_specs:
             out_rows = apply_extra_lookups(BOOK6_TEMPLATE_HEADERS, out_rows, extra_specs, log_cb=log_cb)
+        prog_cb(70)
+
+        out_rows = apply_status_rules(out_rows, log_cb=log_cb)
         prog_cb(73)
 
         if save_parquet_cache and HAS_PYARROW:
@@ -779,7 +863,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v11 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v12 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -804,7 +888,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v11 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v12 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -817,6 +901,7 @@ class App(tk.Tk):
             fg="#94A3B8",
         ).pack(side="right")
 
+        # Split layout: Top scrollable controls/files, Bottom always-visible Progress + Scrollable Log
         main_pane = tk.PanedWindow(self, orient="vertical", sashrelief="raised", sashwidth=6, bg="#CBD5E1")
         main_pane.pack(fill="both", expand=True, padx=12, pady=(8, 4))
 
@@ -833,6 +918,7 @@ class App(tk.Tk):
         notebook.add(tab_main_host, text="1. Core Merge & Export")
         notebook.add(tab_extra, text="2. Extra Lookup Files")
 
+        # Scrollable canvas inside Tab 1 so many file rows never push Log off-screen
         canvas = tk.Canvas(tab_main_host, bg="#F4F6F9", highlightthickness=0)
         v_scroll = ttk.Scrollbar(tab_main_host, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=v_scroll.set)
@@ -857,6 +943,7 @@ class App(tk.Tk):
 
         canvas.bind_all("<MouseWheel>", _on_mousewheel, add="+")
 
+        # Dropzone-style 2-column grid matching modern PCN Report Processor card layout
         drop_grid = tk.Frame(tab_main, bg="#F4F6F9")
         drop_grid.pack(fill="x", pady=(0, 8))
         drop_grid.columnconfigure(0, weight=1, uniform="dz")
@@ -984,7 +1071,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v11", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v12", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
@@ -1032,10 +1119,19 @@ class App(tk.Tk):
 
         for w in (card, top, path_lbl):
             w.bind("<Button-1>", lambda _e, c=cmd: c())
-            w.bind("<Enter>", lambda _e, o=outer, a=accent, v=var: o.configure(bg=a))
+            w.bind("<Enter>", lambda _e, o=outer, a=accent, v=var: o.configure(bg=a if not v.get().strip() else a))
             w.bind("<Leave>", lambda _e, o=outer, v=var: o.configure(bg="#CBD5E1" if not v.get().strip() else accent))
 
         return outer
+
+    def _file_row(self, parent, label, var, cmd, save=False):
+        frame = tk.Frame(parent, bg="white")
+        tk.Label(frame, text=label, bg="white", fg="#334155", anchor="w", font=("Segoe UI", 9)).pack(fill="x")
+        row = tk.Frame(frame, bg="white")
+        row.pack(fill="x")
+        tk.Entry(row, textvariable=var, bg="#F8FAFC", relief="solid", bd=1).pack(side="left", fill="x", expand=True, ipady=4)
+        tk.Button(row, text="Save As" if save else "Browse", command=cmd, bg="#E2E8F0", relief="flat", padx=12).pack(side="left", padx=(6, 0))
+        return frame
 
     def _pick_prev(self):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.parquet *.csv *.txt"), ("All Files", "*.*")])
