@@ -287,6 +287,7 @@ def write_xlsx_single_atomic(
     prog_end=99,
     engine="xlsxwriter",
     summary_rows=None,
+    monthly_summary_rows=None,
 ):
     t0 = time.perf_counter()
     total = len(rows)
@@ -353,6 +354,41 @@ def write_xlsx_single_atomic(
             ws_sum.set_column(2, 7, 13)
             if log_cb:
                 log_cb("Added styled 'Summary' tab (Total & Pri by SourceType).")
+        if monthly_summary_rows:
+            ws_mon = wb.add_worksheet("Monthly_Summary")
+            m_top = wb.add_format({"bold": True, "align": "center", "valign": "vcenter", "bg_color": "#1E293B", "font_color": "#FFFFFF", "border": 1})
+            m_sub = wb.add_format({"bold": True, "align": "center", "bg_color": "#E2E8F0", "font_color": "#0F172A", "border": 1})
+            m_num = wb.add_format({"num_format": "#,##0", "border": 1, "align": "right"})
+            m_txt = wb.add_format({"border": 1, "align": "left"})
+            m_tot_txt = wb.add_format({"bold": True, "bg_color": "#F1F5F9", "border": 1, "align": "left"})
+            m_tot_num = wb.add_format({"bold": True, "bg_color": "#F1F5F9", "num_format": "#,##0", "border": 1, "align": "right"})
+
+            ws_mon.write(0, 0, "Date", m_top)
+            ws_mon.write(0, 1, "Flag", m_top)
+            ws_mon.write(0, 2, "Grand Total", m_top)
+            ws_mon.merge_range(0, 3, 0, 4, "Backlog", m_top)
+            ws_mon.merge_range(0, 5, 0, 6, "NewAdd", m_top)
+            m_sub_headers = ["Date", "Month", "Total", "LC Side", "Sourcing Side", "LC Side", "Sourcing Side"]
+            ws_mon.write_row(1, 0, m_sub_headers, m_sub)
+
+            for r_i, mrow in enumerate(monthly_summary_rows, start=2):
+                is_gt = (mrow[1] == "Grand Total")
+                t_f = m_tot_txt if is_gt else m_txt
+                n_f = m_tot_num if is_gt else m_num
+                ws_mon.write(r_i, 0, mrow[0], t_f)
+                ws_mon.write(r_i, 1, mrow[1], t_f)
+                for c_i in range(2, 7):
+                    val = mrow[c_i]
+                    if val == 0 and not is_gt and c_i >= 3:
+                        ws_mon.write_blank(r_i, c_i, None, n_f)
+                    else:
+                        ws_mon.write_number(r_i, c_i, val, n_f)
+
+            ws_mon.set_column(0, 0, 14)
+            ws_mon.set_column(1, 1, 14)
+            ws_mon.set_column(2, 6, 14)
+            if log_cb:
+                log_cb("Added styled 'Monthly_Summary' tab (NotDone|Site by LastCheckDate Month).")
 
         if log_cb:
             log_cb("Finalizing single XLSX file...")
@@ -383,6 +419,12 @@ def write_xlsx_single_atomic(
         ws_sum.append(["Date", "SourceType", "Grand Total", "BACK", "New", "Grand Total", "BACK", "New"])
         for srow in summary_rows:
             ws_sum.append(srow)
+    if monthly_summary_rows:
+        ws_mon = wb_out.create_sheet(title="Monthly_Summary")
+        ws_mon.append(["Date", "Flag", "Grand Total", "Backlog", "", "NewAdd", ""])
+        ws_mon.append(["Date", "Month", "Total", "LC Side", "Sourcing Side", "LC Side", "Sourcing Side"])
+        for mrow in monthly_summary_rows:
+            ws_mon.append(mrow)
     if log_cb:
         log_cb("Compressing & saving single XLSX file...")
     wb_out.save(tmp_path)
@@ -614,6 +656,323 @@ def compute_summary_rows(rows, report_date=None):
     return summary_rows, excluded_done
 
 
+_MONTH_NAMES = [
+    "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+_MONTH_LOOKUP = {
+    "jan": 1, "january": 1, "1": 1, "01": 1,
+    "feb": 2, "february": 2, "2": 2, "02": 2,
+    "mar": 3, "march": 3, "3": 3, "03": 3,
+    "apr": 4, "april": 4, "4": 4, "04": 4,
+    "may": 5, "5": 5, "05": 5,
+    "jun": 6, "june": 6, "6": 6, "06": 6,
+    "jul": 7, "july": 7, "7": 7, "07": 7,
+    "aug": 8, "august": 8, "8": 8, "08": 8,
+    "sep": 9, "sept": 9, "september": 9, "9": 9, "09": 9,
+    "oct": 10, "october": 10, "10": 10,
+    "nov": 11, "november": 11, "11": 11,
+    "dec": 12, "december": 12, "12": 12,
+}
+
+
+def parse_selected_months(spec):
+    """
+    Parses a month filter string like '5,6,7,8,9,10,11,12', 'May-Dec', or 'May, Jun, Nov'.
+    Returns a set of ints (1..12), or None if spec is empty (meaning include all months).
+    """
+    if not spec or not str(spec).strip():
+        return None
+    selected = set()
+    parts = re.split(r"[,;\s]+", str(spec).strip())
+    for p in parts:
+        if not p:
+            continue
+        if "-" in p:
+            bounds = p.split("-", 1)
+            a = _MONTH_LOOKUP.get(bounds[0].strip().casefold())
+            b = _MONTH_LOOKUP.get(bounds[1].strip().casefold())
+            if a and b:
+                if a <= b:
+                    selected.update(range(a, b + 1))
+                else:
+                    selected.update(range(a, 13))
+                    selected.update(range(1, b + 1))
+        else:
+            m = _MONTH_LOOKUP.get(p.strip().casefold())
+            if m:
+                selected.add(m)
+    return selected if selected else None
+
+
+def compute_monthly_side_summary(rows, report_date=None, selected_months_spec=""):
+    """
+    Builds Monthly_Summary rows strictly for Status (Col O, idx 14) == 'NotDone|Site',
+    grouped by month of LastCheckDate (Col AP, idx 41):
+      - Backlog: Flag == 'Back' split into LC Side / Sourcing Side
+      - NewAdd:  Flag == 'New'  split into LC Side / Sourcing Side
+    Returns (monthly_rows, matched_count, skipped_no_date).
+    """
+    if report_date is None:
+        report_date = datetime.date.today().strftime("%m/%d/%Y")
+
+    allowed_months = parse_selected_months(selected_months_spec)
+    buckets = {m: {"b_lc": 0, "b_src": 0, "n_lc": 0, "n_src": 0} for m in range(1, 13)}
+    seen_months = set()
+    matched = 0
+    skipped_no_date = 0
+
+    for r in rows:
+        status_cf = (
+            str(r[STATUS_COL_IDX]).strip().casefold()
+            if len(r) > STATUS_COL_IDX and r[STATUS_COL_IDX] is not None
+            else ""
+        )
+        if status_cf != "notdone|site":
+            continue
+
+        lc_dt = parse_date_value(r[LAST_CHECK_IDX]) if len(r) > LAST_CHECK_IDX else None
+        if lc_dt is None:
+            skipped_no_date += 1
+            continue
+
+        m = lc_dt.month
+        if allowed_months is not None and m not in allowed_months:
+            continue
+
+        flag_cf = (
+            str(r[FLAG_IDX]).strip().casefold()
+            if len(r) > FLAG_IDX and r[FLAG_IDX] is not None
+            else ""
+        )
+        side_cf = (
+            str(r[SIDE_COL_IDX]).strip().casefold()
+            if len(r) > SIDE_COL_IDX and r[SIDE_COL_IDX] is not None
+            else ""
+        )
+        is_lc = side_cf.startswith("lc")
+        is_src = side_cf.startswith("src")
+
+        if flag_cf == "back":
+            if is_lc:
+                buckets[m]["b_lc"] += 1
+            elif is_src:
+                buckets[m]["b_src"] += 1
+            seen_months.add(m)
+            matched += 1
+        elif flag_cf == "new":
+            if is_lc:
+                buckets[m]["n_lc"] += 1
+            elif is_src:
+                buckets[m]["n_src"] += 1
+            seen_months.add(m)
+            matched += 1
+
+    ordered_months = sorted(allowed_months) if allowed_months is not None else sorted(seen_months)
+    monthly_rows = []
+    gt_b_lc = gt_b_src = gt_n_lc = gt_n_src = 0
+    for m in ordered_months:
+        if allowed_months is None and m not in seen_months:
+            continue
+        s = buckets[m]
+        row_tot = s["b_lc"] + s["b_src"] + s["n_lc"] + s["n_src"]
+        monthly_rows.append([
+            report_date,
+            _MONTH_NAMES[m],
+            row_tot,
+            s["b_lc"],
+            s["b_src"],
+            s["n_lc"],
+            s["n_src"],
+        ])
+        gt_b_lc += s["b_lc"]
+        gt_b_src += s["b_src"]
+        gt_n_lc += s["n_lc"]
+        gt_n_src += s["n_src"]
+
+    monthly_rows.append([
+        report_date,
+        "Grand Total",
+        gt_b_lc + gt_b_src + gt_n_lc + gt_n_src,
+        gt_b_lc,
+        gt_b_src,
+        gt_n_lc,
+        gt_n_src,
+    ])
+    return monthly_rows, matched, skipped_no_date
+
+
+def _sanitize_sheet_name(name, fallback="Sheet1"):
+    cleaned = re.sub(r"[\/*?:\[\]]", "_", str(name or fallback)).strip()
+    return (cleaned or fallback)[:31]
+
+
+def build_split_datasets(rows):
+    """
+    Filters final Book6 rows into three operational datasets using today's date:
+      1. ds_pl_not_done: SourceType (AJ) in {'datasheet', 'part list'} and Status (O) != 'done'
+      2. need_run:       Status (O) == 'notdone|site' and Tool (P) == 'tool'
+      3. cs_run:         Status (O) == 'notdone|site' and Side (Q) starts with 'src'
+    Returns (datasets_dict, counts_dict, date_tokens_dict).
+    """
+    today = datetime.date.today()
+    dmy = today.strftime("%d-%m-%Y")
+    dd_mmm = today.strftime("%d_%b").upper()
+
+    ds_pl_rows = []
+    need_run_rows = []
+    cs_run_rows = []
+
+    for r in rows:
+        status_cf = (
+            str(r[STATUS_COL_IDX]).strip().casefold()
+            if len(r) > STATUS_COL_IDX and r[STATUS_COL_IDX] is not None
+            else ""
+        )
+        st_cf = (
+            str(r[SOURCE_TYPE_IDX]).strip().casefold()
+            if len(r) > SOURCE_TYPE_IDX and r[SOURCE_TYPE_IDX] is not None
+            else ""
+        )
+        tool_cf = (
+            str(r[TOOL_COL_IDX]).strip().casefold()
+            if len(r) > TOOL_COL_IDX and r[TOOL_COL_IDX] is not None
+            else ""
+        )
+        side_cf = (
+            str(r[SIDE_COL_IDX]).strip().casefold()
+            if len(r) > SIDE_COL_IDX and r[SIDE_COL_IDX] is not None
+            else ""
+        )
+
+        if st_cf in ("datasheet", "part list") and status_cf != "done":
+            ds_pl_rows.append(r)
+
+        if status_cf == "notdone|site":
+            if tool_cf == "tool":
+                need_run_rows.append(r)
+            if side_cf.startswith("src"):
+                cs_run_rows.append(r)
+
+    datasets = {
+        "ds_pl": (f"DS&PL Not Done {dmy}.xlsx", _sanitize_sheet_name(f"DS_PL_NotDone_{dmy}"), ds_pl_rows),
+        "need_run": (f"Need Run {dmy}.xlsx", _sanitize_sheet_name(f"Need_Run_{dmy}"), need_run_rows),
+        "cs_run": (f"CS_Run_{dd_mmm}.xlsx", _sanitize_sheet_name(f"CS_Run_{dd_mmm}"), cs_run_rows),
+    }
+    counts = {
+        "ds_pl": len(ds_pl_rows),
+        "need_run": len(need_run_rows),
+        "cs_run": len(cs_run_rows),
+    }
+    return datasets, counts, {"dmy": dmy, "dd_mmm": dd_mmm}
+
+
+def export_split_reports(
+    out_xlsx_path,
+    header,
+    rows,
+    mode="separate_files",
+    engine="xlsxwriter",
+    log_cb=None,
+    write_manifest=True,
+):
+    """
+    Exports the 3 operational datasets either as 3 separate .xlsx files (default)
+    or as 3 sheets inside a single companion workbook.
+    """
+    datasets, counts, _ = build_split_datasets(rows)
+    out_dir = os.path.dirname(os.path.abspath(out_xlsx_path))
+    os.makedirs(out_dir, exist_ok=True)
+    created_files = []
+
+    if mode == "sheets_in_workbook":
+        base_no_ext = os.path.splitext(out_xlsx_path)[0]
+        companion_path = f"{base_no_ext}_Operational_Splits.xlsx"
+        tmp_path = companion_path + ".tmp.xlsx"
+        if engine == "xlsxwriter" and HAS_XLSXWRITER:
+            wb = xlsxwriter.Workbook(
+                tmp_path,
+                {
+                    "constant_memory": False,
+                    "strings_to_formulas": False,
+                    "strings_to_urls": False,
+                    "nan_inf_to_errors": False,
+                    "default_date_format": "yyyy-mm-dd",
+                },
+            )
+            date_fmt = wb.add_format({"num_format": "yyyy-mm-dd"})
+            for key in ("ds_pl", "need_run", "cs_run"):
+                _, sh_name, s_rows = datasets[key]
+                ws = wb.add_worksheet(sh_name)
+                ws.write_row(0, 0, [preserve_raw_value(v) for v in header])
+                for idx, r in enumerate(s_rows, start=1):
+                    row_vals = [
+                        preserve_raw_value(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES))
+                        for c in range(len(header))
+                    ]
+                    ws.write_row(idx, 0, row_vals)
+                    for c_idx in DATE_COL_INDICES:
+                        if c_idx < len(row_vals) and isinstance(row_vals[c_idx], datetime.datetime):
+                            ws.write_datetime(idx, c_idx, row_vals[c_idx], date_fmt)
+            wb.close()
+            os.replace(tmp_path, companion_path)
+        else:
+            wb_out = openpyxl.Workbook(write_only=True)
+            for key in ("ds_pl", "need_run", "cs_run"):
+                _, sh_name, s_rows = datasets[key]
+                ws = wb_out.create_sheet(title=sh_name)
+                ws.append([preserve_raw_value(v) for v in header])
+                for r in s_rows:
+                    row_vals = [
+                        preserve_raw_value(r[c] if c < len(r) else "", is_date_col=(c in DATE_COL_INDICES))
+                        for c in range(len(header))
+                    ]
+                    ws.append(row_vals)
+            wb_out.save(tmp_path)
+            wb_out.close()
+            os.replace(tmp_path, companion_path)
+        created_files.append(companion_path)
+        if log_cb:
+            log_cb(
+                f"Split workbook saved: {os.path.basename(companion_path)} "
+                f"(DS&PL={counts['ds_pl']:,}, NeedRun={counts['need_run']:,}, CS_Run={counts['cs_run']:,})."
+            )
+    else:
+        for key in ("ds_pl", "need_run", "cs_run"):
+            fname, sh_name, s_rows = datasets[key]
+            fpath = os.path.join(out_dir, fname)
+            write_xlsx_single_atomic(
+                fpath,
+                header,
+                s_rows,
+                sheet_name=sh_name,
+                log_cb=None,
+                prog_cb=None,
+                engine=engine,
+            )
+            created_files.append(fpath)
+            if log_cb:
+                log_cb(f"Split file saved: {fname} ({len(s_rows):,} rows).")
+
+    if write_manifest:
+        manifest_path = os.path.splitext(out_xlsx_path)[0] + "_Split_Manifest.txt"
+        lines = [
+            f"Generated At: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Source Workbook: {os.path.abspath(out_xlsx_path)}",
+            f"Export Mode: {mode}",
+            f"DS&PL Not Done rows: {counts['ds_pl']:,}",
+            f"Need Run rows: {counts['need_run']:,}",
+            f"CS_Run rows: {counts['cs_run']:,}",
+            "Files:",
+        ] + [f"  - {p}" for p in created_files]
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        if log_cb:
+            log_cb(f"Split manifest saved: {os.path.basename(manifest_path)}.")
+
+    return created_files, counts
+
+
 
 
 def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_cb=None):
@@ -712,7 +1071,11 @@ def apply_side_from_final_status(rows, log_cb=None):
       - If Final Status (Col V) is empty:
         * If existing Side (Col Q) starts with 'SRC' (case-insensitive) -> 'SRC<DDMM>'
         * If existing Side (Col Q) starts with 'LC' (case-insensitive) -> 'LC<DDMM>'
-        * Otherwise leave Column Q as is
+    Step C (fallback for rows where Side / Col Q is still empty):
+      - If Module Name (Col S, idx 18) is empty, '0', or '#N/A' -> 'LC<DDMM>'
+      - Else if Mapping (Col R, idx 17) contains 'Website (No config)' or 'Website (Manual)' -> 'LC<DDMM>'
+      - Else if Mapping (Col R, idx 17) is non-empty -> 'SRC<DDMM>'
+      - Otherwise leave Column Q as is
     """
     t0 = time.perf_counter()
     ddmm = datetime.date.today().strftime("%d%m")
@@ -735,13 +1098,20 @@ def apply_side_from_final_status(rows, log_cb=None):
         "pdf": "LC",
     }
 
+    lc_mapping_markers = ("website (no config)", "website (manual)")
+    empty_module_markers = {"", "0", "0.0", "#n/a", "n/a", "na", "none", "null", "nan"}
+
     obs_count = 0
     lc_count = 0
     src_count = 0
+    fb_lc_count = 0
+    fb_src_count = 0
     unchanged = 0
 
+    max_needed_idx = max(FINAL_STATUS_2_IDX, ZLC_COL_IDX, SIDE_COL_IDX, MAPPING_COL_IDX, MODULE_COL_IDX)
+
     for r in rows:
-        if len(r) <= max(FINAL_STATUS_2_IDX, ZLC_COL_IDX, SIDE_COL_IDX):
+        if len(r) <= max_needed_idx:
             unchanged += 1
             continue
 
@@ -752,6 +1122,7 @@ def apply_side_from_final_status(rows, log_cb=None):
             obs_count += 1
             continue
 
+        handled = False
         fs_raw = str(r[FINAL_STATUS_2_IDX]).strip() if r[FINAL_STATUS_2_IDX] is not None else ""
         if fs_raw:
             side_label = status_side_map.get(fs_raw.casefold())
@@ -759,28 +1130,54 @@ def apply_side_from_final_status(rows, log_cb=None):
                 if "sourcing" in side_label.casefold():
                     r[SIDE_COL_IDX] = src_val
                     src_count += 1
+                    handled = True
                 elif side_label.casefold() == "lc":
                     r[SIDE_COL_IDX] = lc_val
                     lc_count += 1
-                else:
-                    unchanged += 1
-                continue
+                    handled = True
 
-        # Final Status is empty: refresh date on existing SRC / LC values in Side (Col Q)
-        cur_side = str(r[SIDE_COL_IDX]).strip().casefold() if r[SIDE_COL_IDX] is not None else ""
-        if cur_side.startswith("src"):
-            r[SIDE_COL_IDX] = src_val
-            src_count += 1
-        elif cur_side.startswith("lc"):
+        if not handled:
+            cur_side_raw = r[SIDE_COL_IDX]
+            cur_side = str(cur_side_raw).strip().casefold() if cur_side_raw is not None else ""
+            if cur_side.startswith("src"):
+                r[SIDE_COL_IDX] = src_val
+                src_count += 1
+                handled = True
+            elif cur_side.startswith("lc"):
+                r[SIDE_COL_IDX] = lc_val
+                lc_count += 1
+                handled = True
+
+        if handled:
+            continue
+
+        # Step C: Fallback for rows where Side (Col Q) is still empty
+        side_still_empty = (r[SIDE_COL_IDX] is None) or (str(r[SIDE_COL_IDX]).strip() == "")
+        if not side_still_empty:
+            unchanged += 1
+            continue
+
+        mod_cf = str(r[MODULE_COL_IDX]).strip().casefold() if r[MODULE_COL_IDX] is not None else ""
+        map_raw = str(r[MAPPING_COL_IDX]).strip() if r[MAPPING_COL_IDX] is not None else ""
+        map_cf = map_raw.casefold()
+
+        if mod_cf in empty_module_markers:
             r[SIDE_COL_IDX] = lc_val
-            lc_count += 1
+            fb_lc_count += 1
+        elif any(marker in map_cf for marker in lc_mapping_markers):
+            r[SIDE_COL_IDX] = lc_val
+            fb_lc_count += 1
+        elif map_raw != "":
+            r[SIDE_COL_IDX] = src_val
+            fb_src_count += 1
         else:
             unchanged += 1
 
     if log_cb:
         log_cb(
             f"Side rules applied (Col Q) in {time.perf_counter() - t0:.2f}s: "
-            f"Obs={obs_count:,}, {lc_val}={lc_count:,}, {src_val}={src_count:,}, Unchanged={unchanged:,}."
+            f"Obs={obs_count:,}, {lc_val}={lc_count:,}, {src_val}={src_count:,}, "
+            f"FallbackLC={fb_lc_count:,}, FallbackSRC={fb_src_count:,}, Unchanged={unchanged:,}."
         )
     return rows
 
@@ -1024,6 +1421,9 @@ def run_pipeline(
     extra_specs,
     save_parquet_cache,
     engine,
+    summary_months_spec,
+    export_splits,
+    split_mode,
     log_cb,
     prog_cb,
     done_cb,
@@ -1149,6 +1549,16 @@ def run_pipeline(
             f"Pri={gt[5]:,} (BACK={gt[6]:,}, New={gt[7]:,})"
         )
 
+        monthly_summary_rows, m_matched, m_no_date = compute_monthly_side_summary(
+            out_rows, selected_months_spec=summary_months_spec
+        )
+        m_gt = monthly_summary_rows[-1]
+        log_cb(
+            f"Monthly_Summary (NotDone|Site={m_matched:,}, NoDate={m_no_date:,}, "
+            f"Months='{summary_months_spec or 'ALL'}') -> "
+            f"Total={m_gt[2]:,} | Back(LC={m_gt[3]:,}, SRC={m_gt[4]:,}) | New(LC={m_gt[5]:,}, SRC={m_gt[6]:,})"
+        )
+
         write_xlsx_single_atomic(
             out_xlsx_path,
             BOOK6_TEMPLATE_HEADERS,
@@ -1160,7 +1570,26 @@ def run_pipeline(
             prog_end=99,
             engine=engine,
             summary_rows=summary_rows,
+            monthly_summary_rows=monthly_summary_rows,
         )
+
+        split_summary_line = ""
+        if export_splits:
+            prog_cb(99)
+            created_splits, split_counts = export_split_reports(
+                out_xlsx_path,
+                BOOK6_TEMPLATE_HEADERS,
+                out_rows,
+                mode=split_mode,
+                engine=engine,
+                log_cb=log_cb,
+                write_manifest=True,
+            )
+            split_summary_line = (
+                f"\nSplits ({split_mode}): DS&PL={split_counts['ds_pl']:,}, "
+                f"NeedRun={split_counts['need_run']:,}, CS_Run={split_counts['cs_run']:,} "
+                f"({len(created_splits)} file(s))"
+            )
 
         prog_cb(100)
         elapsed = time.perf_counter() - t_all
@@ -1168,7 +1597,7 @@ def run_pipeline(
             f"Completed in {elapsed:.2f}s!\n"
             f"Total Rows: {back_count + new_count:,} | Back: {back_count:,} | New: {new_count:,}\n"
             f"Matched in Master: {master_matched:,} | Tool Mapping: {'Yes' if tool_mapping_path else 'No'} | Extra: {len(extra_specs)}\n"
-            f"Single XLSX Saved: {out_xlsx_path}"
+            f"Single XLSX Saved: {out_xlsx_path}{split_summary_line}"
         )
         log_cb(summary.replace("\n", " | "))
         done_cb(True, summary)
@@ -1180,7 +1609,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v18 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v21 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -1195,6 +1624,9 @@ class App(tk.Tk):
         self.out_var = tk.StringVar()
         self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
         self.cache_var = tk.BooleanVar(value=bool(HAS_PYARROW))
+        self.summary_months_var = tk.StringVar(value="")
+        self.export_splits_var = tk.BooleanVar(value=True)
+        self.split_mode_var = tk.StringVar(value="separate_files")
 
         self.extra_key_var = tk.StringVar(value="PartID")
         self.extra_mode_var = tk.StringVar(value="fill_blanks")
@@ -1207,7 +1639,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v18 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v21 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1329,6 +1761,16 @@ class App(tk.Tk):
         tk.Label(opt_row, text="Tool Mapping Mode:", bg="white", fg="#334155").pack(side="left")
         ttk.Combobox(opt_row, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=13).pack(side="left", padx=(6, 14))
         tk.Checkbutton(opt_row, text="Save Parquet Cache", variable=self.cache_var, bg="white", fg="#334155").pack(side="left")
+        tk.Label(opt_row, text="Summary Months:", bg="white", fg="#334155").pack(side="left", padx=(14, 4))
+        tk.Entry(opt_row, textvariable=self.summary_months_var, width=16, relief="solid", bd=1).pack(side="left")
+        tk.Label(opt_row, text="(e.g. May-Dec or empty=All)", bg="white", fg="#64748B", font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+
+        opt_row2 = tk.Frame(card_run, bg="white")
+        opt_row2.pack(fill="x", pady=(6, 0))
+        tk.Checkbutton(opt_row2, text="Export Split Reports", variable=self.export_splits_var, bg="white", fg="#334155").pack(side="left")
+        tk.Label(opt_row2, text="Split Format:", bg="white", fg="#334155").pack(side="left", padx=(12, 4))
+        ttk.Combobox(opt_row2, textvariable=self.split_mode_var, values=["separate_files", "sheets_in_workbook"], state="readonly", width=20).pack(side="left")
+        tk.Label(opt_row2, text="(3 files + manifest)", bg="white", fg="#64748B", font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
 
         btn_row = tk.Frame(card_run, bg="white")
         btn_row.pack(fill="x", pady=(8, 0))
@@ -1396,7 +1838,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v18", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v21", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
@@ -1597,6 +2039,9 @@ class App(tk.Tk):
                 list(self.extra_specs),
                 self.cache_var.get(),
                 self.engine_var.get(),
+                self.summary_months_var.get().strip(),
+                self.export_splits_var.get(),
+                self.split_mode_var.get(),
                 self._append_log,
                 self._set_prog,
                 self._done,
