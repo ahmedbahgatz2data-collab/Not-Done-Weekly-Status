@@ -1094,11 +1094,12 @@ def export_split_reports(
 
 
 
-def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_cb=None):
+def apply_sourcing_status_workbook(rows, sourcing_path, mode="replace_all", log_cb=None):
     """
     1. Moves Columns V & W (Final Status / Comment) into Columns T & U (idx 19, 20).
     2. Reads first sheet of Sourcing Status workbook (like CS_Run_13_DEC.xlsx),
-       matches by PartID, and writes its last two columns into V & W (idx 21, 22).
+       matches by PartID, and replaces V & W (idx 21, 22) unconditionally
+       (replace_all: if PartID missing or blank in file, clears V & W).
     """
     if not rows:
         return rows
@@ -1118,6 +1119,16 @@ def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_
         log_cb(f"Shifted V,W -> T,U on {shifted:,} rows.")
 
     if not sourcing_path:
+        cleared = 0
+        for r in rows:
+            if len(r) <= FINAL_COMMENT_2_IDX:
+                continue
+            if r[FINAL_STATUS_2_IDX] != "" or r[FINAL_COMMENT_2_IDX] != "":
+                r[FINAL_STATUS_2_IDX] = ""
+                r[FINAL_COMMENT_2_IDX] = ""
+                cleared += 1
+        if log_cb:
+            log_cb(f"Sourcing Status (replace_all, no file): cleared V,W on {cleared:,} rows.")
         return rows
 
     t0 = time.perf_counter()
@@ -1153,30 +1164,30 @@ def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_
 
     pid_col_book6 = 5  # Column F (PartID)
     hits = 0
+    cleared_missing = 0
     for r in rows:
+        if len(r) <= FINAL_COMMENT_2_IDX:
+            continue
         pid = norm_key(r[pid_col_book6] if pid_col_book6 < len(r) else "")
         entry = s_map.get(pid)
         if entry is None:
+            if r[FINAL_STATUS_2_IDX] != "" or r[FINAL_COMMENT_2_IDX] != "":
+                r[FINAL_STATUS_2_IDX] = ""
+                r[FINAL_COMMENT_2_IDX] = ""
+                cleared_missing += 1
             continue
         c1, c2 = entry
-        updated_row = False
-        if c1 != "" and (mode == "overwrite" or r[FINAL_STATUS_2_IDX] == ""):
+        if r[FINAL_STATUS_2_IDX] != c1 or r[FINAL_COMMENT_2_IDX] != c2:
             r[FINAL_STATUS_2_IDX] = c1
-            updated_row = True
-        if c2 != "" and (mode == "overwrite" or r[FINAL_COMMENT_2_IDX] == ""):
             r[FINAL_COMMENT_2_IDX] = c2
-            updated_row = True
-        if updated_row:
             hits += 1
 
     if log_cb:
         log_cb(
-            f"Sourcing Status applied ({mode}) from cols '{s_header[val_col_1]}', '{s_header[val_col_2]}' -> V,W: "
-            f"{hits:,} rows updated in {time.perf_counter() - t0:.2f}s."
+            f"Sourcing Status applied (replace_all) from cols '{s_header[val_col_1]}', '{s_header[val_col_2]}' -> V,W: "
+            f"updated={hits:,}, cleared_missing={cleared_missing:,} in {time.perf_counter() - t0:.2f}s."
         )
     return rows
-
-
 
 
 def apply_side_from_final_status(rows, log_cb=None):
@@ -1642,7 +1653,7 @@ def run_pipeline(
             out_rows = apply_tool_mapping_workbook(out_rows, tool_mapping_path, mode=tool_mapping_mode, log_cb=log_cb)
         prog_cb(65)
 
-        out_rows = apply_sourcing_status_workbook(out_rows, sourcing_path, mode=sourcing_mode, log_cb=log_cb)
+        out_rows = apply_sourcing_status_workbook(out_rows, sourcing_path, mode="replace_all", log_cb=log_cb)
         out_rows = apply_side_from_final_status(out_rows, log_cb=log_cb)
         prog_cb(68)
 
@@ -1733,7 +1744,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v22 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v23 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -1744,7 +1755,7 @@ class App(tk.Tk):
         self.tool_map_var = tk.StringVar()
         self.tool_mode_var = tk.StringVar(value="fill_blanks")
         self.sourcing_var = tk.StringVar()
-        self.sourcing_mode_var = tk.StringVar(value="fill_blanks")
+        self.sourcing_mode_var = tk.StringVar(value="replace_all")
         self.out_var = tk.StringVar()
         self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
         self.cache_var = tk.BooleanVar(value=bool(HAS_PYARROW))
@@ -1765,7 +1776,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v22 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v23 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1966,7 +1977,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v22", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v23", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
