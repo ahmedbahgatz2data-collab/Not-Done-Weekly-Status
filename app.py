@@ -676,10 +676,102 @@ _MONTH_LOOKUP = {
 }
 
 
+def _parse_ym_token(token):
+    """
+    Parses a single year-month or date token into (year, month, day_or_none).
+    Supports: YYYY-MM, YYYY/MM, YYYY-MM-DD, MM/YYYY, Mon YYYY, Month YYYY.
+    """
+    if not token:
+        return None
+    t = str(token).strip()
+    # YYYY-MM-DD or YYYY/MM/DD
+    m = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", t)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return (y, mo, d)
+    # YYYY-MM or YYYY/MM
+    m = re.match(r"^(\d{4})[-/](\d{1,2})$", t)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            return (y, mo, None)
+    # MM/YYYY or MM-YYYY
+    m = re.match(r"^(\d{1,2})[-/](\d{4})$", t)
+    if m:
+        mo, y = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            return (y, mo, None)
+    # Mon YYYY or Month YYYY
+    m = re.match(r"^([A-Za-z]+)\s+(\d{4})$", t)
+    if m:
+        mo = _MONTH_LOOKUP.get(m.group(1).casefold())
+        y = int(m.group(2))
+        if mo:
+            return (y, mo, None)
+    return None
+
+
+def parse_date_month_range(range_from="", range_to="", legacy_spec=""):
+    """
+    Returns a dict describing the filter:
+      - kind: "none" | "ym_range" | "date_range" | "legacy_months"
+      - start: (y, m) or datetime.date
+      - end:   (y, m) or datetime.date
+      - months: set of ints (for legacy_months only)
+    """
+    rf = (range_from or "").strip()
+    rt = (range_to or "").strip()
+    leg = (legacy_spec or "").strip()
+
+    if not rf and not rt and leg:
+        # Check if legacy_spec itself contains a year-month range like "2025-10 to 2026-12" or "2025-10..2026-12"
+        parts = re.split(r"\s*(?:to|\.\.|~)\s*", leg, maxsplit=1, flags=re.IGNORECASE)
+        if len(parts) == 2 and (_parse_ym_token(parts[0]) or _parse_ym_token(parts[1])):
+            rf, rt = parts[0], parts[1]
+        else:
+            months = parse_selected_months(leg)
+            if months:
+                return {"kind": "legacy_months", "months": months}
+            return {"kind": "none"}
+
+    if not rf and not rt:
+        return {"kind": "none"}
+
+    tok_a = _parse_ym_token(rf) if rf else None
+    tok_b = _parse_ym_token(rt) if rt else None
+
+    has_day = (tok_a and tok_a[2] is not None) or (tok_b and tok_b[2] is not None)
+    if has_day:
+        start_dt = (
+            datetime.date(tok_a[0], tok_a[1], tok_a[2])
+            if tok_a and tok_a[2] is not None
+            else (datetime.date(tok_a[0], tok_a[1], 1) if tok_a else datetime.date.min)
+        )
+        if tok_b and tok_b[2] is not None:
+            end_dt = datetime.date(tok_b[0], tok_b[1], tok_b[2])
+        elif tok_b:
+            # End of month
+            if tok_b[1] == 12:
+                end_dt = datetime.date(tok_b[0], 12, 31)
+            else:
+                end_dt = datetime.date(tok_b[0], tok_b[1] + 1, 1) - datetime.timedelta(days=1)
+        else:
+            end_dt = datetime.date.max
+        if start_dt > end_dt:
+            start_dt, end_dt = end_dt, start_dt
+        return {"kind": "date_range", "start": start_dt, "end": end_dt}
+
+    start_ym = (tok_a[0], tok_a[1]) if tok_a else (0, 0)
+    end_ym = (tok_b[0], tok_b[1]) if tok_b else (9999, 12)
+    if start_ym > end_ym:
+        start_ym, end_ym = end_ym, start_ym
+    return {"kind": "ym_range", "start": start_ym, "end": end_ym}
+
+
 def parse_selected_months(spec):
     """
-    Parses a month filter string like '5,6,7,8,9,10,11,12', 'May-Dec', or 'May, Jun, Nov'.
-    Returns a set of ints (1..12), or None if spec is empty (meaning include all months).
+    Legacy helper for month-only strings like '5,6,7,8,9,10,11,12', 'May-Dec', or 'May, Jun, Nov'.
     """
     if not spec or not str(spec).strip():
         return None
@@ -705,20 +797,27 @@ def parse_selected_months(spec):
     return selected if selected else None
 
 
-def compute_monthly_side_summary(rows, report_date=None, selected_months_spec=""):
+def compute_monthly_side_summary(
+    rows,
+    report_date=None,
+    selected_months_spec="",
+    range_from="",
+    range_to="",
+):
     """
     Builds Monthly_Summary rows strictly for Status (Col O, idx 14) == 'NotDone|Site',
-    grouped by month of LastCheckDate (Col AP, idx 41):
+    grouped by Year-Month of LastCheckDate (Col AP, idx 41) so different years never collide:
       - Backlog: Flag == 'Back' split into LC Side / Sourcing Side
       - NewAdd:  Flag == 'New'  split into LC Side / Sourcing Side
-    Returns (monthly_rows, matched_count, skipped_no_date).
+    Returns (monthly_rows, matched_count, skipped_no_date, range_label).
     """
     if report_date is None:
         report_date = datetime.date.today().strftime("%m/%d/%Y")
 
-    allowed_months = parse_selected_months(selected_months_spec)
-    buckets = {m: {"b_lc": 0, "b_src": 0, "n_lc": 0, "n_src": 0} for m in range(1, 13)}
-    seen_months = set()
+    rng = parse_date_month_range(range_from=range_from, range_to=range_to, legacy_spec=selected_months_spec)
+    kind = rng["kind"]
+
+    buckets = {}
     matched = 0
     skipped_no_date = 0
 
@@ -736,9 +835,18 @@ def compute_monthly_side_summary(rows, report_date=None, selected_months_spec=""
             skipped_no_date += 1
             continue
 
-        m = lc_dt.month
-        if allowed_months is not None and m not in allowed_months:
-            continue
+        d_only = lc_dt.date()
+        ym = (d_only.year, d_only.month)
+
+        if kind == "date_range":
+            if not (rng["start"] <= d_only <= rng["end"]):
+                continue
+        elif kind == "ym_range":
+            if not (rng["start"] <= ym <= rng["end"]):
+                continue
+        elif kind == "legacy_months":
+            if d_only.month not in rng["months"]:
+                continue
 
         flag_cf = (
             str(r[FLAG_IDX]).strip().casefold()
@@ -754,31 +862,30 @@ def compute_monthly_side_summary(rows, report_date=None, selected_months_spec=""
         is_src = side_cf.startswith("src")
 
         if flag_cf == "back":
+            b = buckets.setdefault(ym, {"b_lc": 0, "b_src": 0, "n_lc": 0, "n_src": 0})
             if is_lc:
-                buckets[m]["b_lc"] += 1
+                b["b_lc"] += 1
             elif is_src:
-                buckets[m]["b_src"] += 1
-            seen_months.add(m)
+                b["b_src"] += 1
             matched += 1
         elif flag_cf == "new":
+            b = buckets.setdefault(ym, {"b_lc": 0, "b_src": 0, "n_lc": 0, "n_src": 0})
             if is_lc:
-                buckets[m]["n_lc"] += 1
+                b["n_lc"] += 1
             elif is_src:
-                buckets[m]["n_src"] += 1
-            seen_months.add(m)
+                b["n_src"] += 1
             matched += 1
 
-    ordered_months = sorted(allowed_months) if allowed_months is not None else sorted(seen_months)
+    ordered_yms = sorted(buckets.keys())
     monthly_rows = []
     gt_b_lc = gt_b_src = gt_n_lc = gt_n_src = 0
-    for m in ordered_months:
-        if allowed_months is None and m not in seen_months:
-            continue
-        s = buckets[m]
+    for y, m in ordered_yms:
+        s = buckets[(y, m)]
         row_tot = s["b_lc"] + s["b_src"] + s["n_lc"] + s["n_src"]
+        label_ym = f"{y}-{_MONTH_NAMES[m]}"
         monthly_rows.append([
             report_date,
-            _MONTH_NAMES[m],
+            label_ym,
             row_tot,
             s["b_lc"],
             s["b_src"],
@@ -799,7 +906,19 @@ def compute_monthly_side_summary(rows, report_date=None, selected_months_spec=""
         gt_n_lc,
         gt_n_src,
     ])
-    return monthly_rows, matched, skipped_no_date
+
+    if kind == "date_range":
+        range_label = f"{rng['start']} .. {rng['end']}"
+    elif kind == "ym_range":
+        sa = f"{rng['start'][0]:04d}-{rng['start'][1]:02d}" if rng["start"][0] > 0 else "START"
+        sb = f"{rng['end'][0]:04d}-{rng['end'][1]:02d}" if rng["end"][0] < 9999 else "END"
+        range_label = f"{sa} .. {sb}"
+    elif kind == "legacy_months":
+        range_label = f"LEGACY_MONTHS({selected_months_spec})"
+    else:
+        range_label = "ALL"
+
+    return monthly_rows, matched, skipped_no_date, range_label
 
 
 def _sanitize_sheet_name(name, fallback="Sheet1"):
@@ -1422,6 +1541,8 @@ def run_pipeline(
     save_parquet_cache,
     engine,
     summary_months_spec,
+    range_from,
+    range_to,
     export_splits,
     split_mode,
     log_cb,
@@ -1549,13 +1670,16 @@ def run_pipeline(
             f"Pri={gt[5]:,} (BACK={gt[6]:,}, New={gt[7]:,})"
         )
 
-        monthly_summary_rows, m_matched, m_no_date = compute_monthly_side_summary(
-            out_rows, selected_months_spec=summary_months_spec
+        monthly_summary_rows, m_matched, m_no_date, range_label = compute_monthly_side_summary(
+            out_rows,
+            selected_months_spec=summary_months_spec,
+            range_from=range_from,
+            range_to=range_to,
         )
         m_gt = monthly_summary_rows[-1]
         log_cb(
             f"Monthly_Summary (NotDone|Site={m_matched:,}, NoDate={m_no_date:,}, "
-            f"Months='{summary_months_spec or 'ALL'}') -> "
+            f"Range='{range_label}') -> "
             f"Total={m_gt[2]:,} | Back(LC={m_gt[3]:,}, SRC={m_gt[4]:,}) | New(LC={m_gt[5]:,}, SRC={m_gt[6]:,})"
         )
 
@@ -1609,7 +1733,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v21 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v22 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -1625,6 +1749,8 @@ class App(tk.Tk):
         self.engine_var = tk.StringVar(value="xlsxwriter" if HAS_XLSXWRITER else "openpyxl")
         self.cache_var = tk.BooleanVar(value=bool(HAS_PYARROW))
         self.summary_months_var = tk.StringVar(value="")
+        self.range_from_var = tk.StringVar(value="")
+        self.range_to_var = tk.StringVar(value="")
         self.export_splits_var = tk.BooleanVar(value=True)
         self.split_mode_var = tk.StringVar(value="separate_files")
 
@@ -1639,7 +1765,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v21 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v22 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1761,9 +1887,11 @@ class App(tk.Tk):
         tk.Label(opt_row, text="Tool Mapping Mode:", bg="white", fg="#334155").pack(side="left")
         ttk.Combobox(opt_row, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=13).pack(side="left", padx=(6, 14))
         tk.Checkbutton(opt_row, text="Save Parquet Cache", variable=self.cache_var, bg="white", fg="#334155").pack(side="left")
-        tk.Label(opt_row, text="Summary Months:", bg="white", fg="#334155").pack(side="left", padx=(14, 4))
-        tk.Entry(opt_row, textvariable=self.summary_months_var, width=16, relief="solid", bd=1).pack(side="left")
-        tk.Label(opt_row, text="(e.g. May-Dec or empty=All)", bg="white", fg="#64748B", font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+        tk.Label(opt_row, text="From:", bg="white", fg="#334155").pack(side="left", padx=(12, 3))
+        tk.Entry(opt_row, textvariable=self.range_from_var, width=11, relief="solid", bd=1).pack(side="left")
+        tk.Label(opt_row, text="To:", bg="white", fg="#334155").pack(side="left", padx=(6, 3))
+        tk.Entry(opt_row, textvariable=self.range_to_var, width=11, relief="solid", bd=1).pack(side="left")
+        tk.Label(opt_row, text="(YYYY-MM or YYYY-MM-DD)", bg="white", fg="#64748B", font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
 
         opt_row2 = tk.Frame(card_run, bg="white")
         opt_row2.pack(fill="x", pady=(6, 0))
@@ -1838,7 +1966,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v21", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v22", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
@@ -2040,6 +2168,8 @@ class App(tk.Tk):
                 self.cache_var.get(),
                 self.engine_var.get(),
                 self.summary_months_var.get().strip(),
+                self.range_from_var.get().strip(),
+                self.range_to_var.get().strip(),
                 self.export_splits_var.get(),
                 self.split_mode_var.get(),
                 self._append_log,
