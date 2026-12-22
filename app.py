@@ -703,17 +703,22 @@ def apply_sourcing_status_workbook(rows, sourcing_path, mode="fill_blanks", log_
 
 def apply_side_from_final_status(rows, log_cb=None):
     """
-    Maps Final Status (Col V, idx 21) -> Side (Col Q, idx 16) using today's date (DDMM):
-      - If mapped value is 'LC' -> 'LC<DDMM>'
-      - If mapped value contains 'Sourcing' (i.e. 'Sourcing' or 'Sourcing & LC') -> 'SRC<DDMM>'
-      - Unmapped / empty -> leave Column Q as is
+    Step A (before Final Status mapping):
+      - If ZLC (Col AD, idx 29) == 'Obsolete' -> Side (Col Q, idx 16) = 'Obs'
+    Step B (for remaining rows):
+      - Maps Final Status (Col V, idx 21) -> Side (Col Q, idx 16) using today's date (DDMM):
+        * Mapped 'LC' -> 'LC<DDMM>'
+        * Mapped contains 'Sourcing' -> 'SRC<DDMM>'
+      - If Final Status (Col V) is empty:
+        * If existing Side (Col Q) starts with 'SRC' (case-insensitive) -> 'SRC<DDMM>'
+        * If existing Side (Col Q) starts with 'LC' (case-insensitive) -> 'LC<DDMM>'
+        * Otherwise leave Column Q as is
     """
     t0 = time.perf_counter()
     ddmm = datetime.date.today().strftime("%d%m")
     lc_val = f"LC{ddmm}"
     src_val = f"SRC{ddmm}"
 
-    # Normalized lookup from user's table
     status_side_map = {
         "found": "LC",
         "erorr & output pattern": "Sourcing & LC",
@@ -730,27 +735,43 @@ def apply_side_from_final_status(rows, log_cb=None):
         "pdf": "LC",
     }
 
+    obs_count = 0
     lc_count = 0
     src_count = 0
     unchanged = 0
 
     for r in rows:
-        if len(r) <= FINAL_STATUS_2_IDX:
-            unchanged += 1
-            continue
-        fs_raw = str(r[FINAL_STATUS_2_IDX]).strip() if r[FINAL_STATUS_2_IDX] is not None else ""
-        if not fs_raw:
-            unchanged += 1
-            continue
-        side_label = status_side_map.get(fs_raw.casefold())
-        if not side_label:
+        if len(r) <= max(FINAL_STATUS_2_IDX, ZLC_COL_IDX, SIDE_COL_IDX):
             unchanged += 1
             continue
 
-        if "sourcing" in side_label.casefold():
+        # Step A: ZLC == Obsolete -> Side = Obs
+        zlc_cf = str(r[ZLC_COL_IDX]).strip().casefold() if r[ZLC_COL_IDX] is not None else ""
+        if zlc_cf == "obsolete":
+            r[SIDE_COL_IDX] = "Obs"
+            obs_count += 1
+            continue
+
+        fs_raw = str(r[FINAL_STATUS_2_IDX]).strip() if r[FINAL_STATUS_2_IDX] is not None else ""
+        if fs_raw:
+            side_label = status_side_map.get(fs_raw.casefold())
+            if side_label:
+                if "sourcing" in side_label.casefold():
+                    r[SIDE_COL_IDX] = src_val
+                    src_count += 1
+                elif side_label.casefold() == "lc":
+                    r[SIDE_COL_IDX] = lc_val
+                    lc_count += 1
+                else:
+                    unchanged += 1
+                continue
+
+        # Final Status is empty: refresh date on existing SRC / LC values in Side (Col Q)
+        cur_side = str(r[SIDE_COL_IDX]).strip().casefold() if r[SIDE_COL_IDX] is not None else ""
+        if cur_side.startswith("src"):
             r[SIDE_COL_IDX] = src_val
             src_count += 1
-        elif side_label.casefold() == "lc":
+        elif cur_side.startswith("lc"):
             r[SIDE_COL_IDX] = lc_val
             lc_count += 1
         else:
@@ -759,9 +780,10 @@ def apply_side_from_final_status(rows, log_cb=None):
     if log_cb:
         log_cb(
             f"Side rules applied (Col Q) in {time.perf_counter() - t0:.2f}s: "
-            f"{lc_val}={lc_count:,}, {src_val}={src_count:,}, Unchanged={unchanged:,}."
+            f"Obs={obs_count:,}, {lc_val}={lc_count:,}, {src_val}={src_count:,}, Unchanged={unchanged:,}."
         )
     return rows
+
 
 
 def apply_status_rules(rows, log_cb=None):
@@ -1158,7 +1180,7 @@ def run_pipeline(
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v16 — Eng. Ahmed Bahgat")
+        self.title("Weekly Report Merger v18 — Eng. Ahmed Bahgat")
         self.geometry("960x780")
         self.configure(bg="#F4F6F9")
 
@@ -1185,7 +1207,7 @@ class App(tk.Tk):
         header_bar.pack(fill="x")
         tk.Label(
             header_bar,
-            text="Weekly Report Merger v16 — Book6 Direct XLSX Pipeline",
+            text="Weekly Report Merger v18 — Book6 Direct XLSX Pipeline",
             font=("Segoe UI", 13, "bold"),
             bg="#0F172A",
             fg="#F8FAFC",
@@ -1374,7 +1396,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v16", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v18", font=("Segoe UI", 8), bg="#E2E8F0", fg="#475569").pack(side="left")
 
     def _dropzone_card(self, parent, title, subtitle, var, cmd, is_save=False, accent="#2563EB"):
         outer = tk.Frame(parent, bg="#CBD5E1", padx=1, pady=1)
