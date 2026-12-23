@@ -1742,8 +1742,8 @@ def run_pipeline(
 
 
 class _Canvas3DButton(tk.Canvas):
-    """Beveled 3D pill/rounded button with shadow and press elevation."""
-    def __init__(self, parent, text, bg_color, fg_color="#FFFFFF", width=210, height=40, command=None):
+    """Beveled 3D button with shadow and press elevation."""
+    def __init__(self, parent, text, bg_color, fg_color="#FFFFFF", width=190, height=44, command=None):
         super().__init__(parent, width=width, height=height, bg=parent["bg"], highlightthickness=0, cursor="hand2")
         self.text = text
         self.bg_color = bg_color
@@ -1753,11 +1753,12 @@ class _Canvas3DButton(tk.Canvas):
         self.command = command
         self._enabled = True
         self._pressed = False
+        self._hover = False
         self._draw()
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Enter>", lambda _e: self._draw(hover=True))
-        self.bind("<Leave>", lambda _e: self._on_leave())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
 
     @staticmethod
     def _shade(hex_color, factor):
@@ -1767,40 +1768,49 @@ class _Canvas3DButton(tk.Canvas):
         b = max(0, min(255, int(int(hex_color[4:6], 16) * factor)))
         return f"#{r:02x}{g:02x}{b:02x}"
 
-    def _draw(self, hover=False):
+    def _draw(self):
         self.delete("all")
         base = self.bg_color if self._enabled else "#94A3B8"
         shadow = self._shade(base, 0.62)
-        top_hi = self._shade(base, 1.16 if hover else 1.06)
+        hi = self._shade(base, 1.18 if self._hover else 1.08)
         dy = 2 if (self._pressed and self._enabled) else 0
-        depth = 2 if (not self._pressed and self._enabled) else 1
+        lip = 2 if (not self._pressed and self._enabled) else 1
 
-        # Bottom 3D lip/shadow
-        self.create_rectangle(2, 5 + depth, self.w - 2, self.h - 1, fill=shadow, outline=shadow)
-        # Main face
+        self.create_rectangle(2, 5 + lip, self.w - 2, self.h - 1, fill=shadow, outline=shadow)
         self.create_rectangle(2, 2 + dy, self.w - 2, self.h - 3 + dy, fill=base, outline=shadow)
-        # Top highlight bevel
-        self.create_line(3, 3 + dy, self.w - 3, 3 + dy, fill=top_hi, width=2)
-        self.create_text(self.w // 2, (self.h - 1) // 2 + dy, text=self.text, fill=self.fg_color, font=("Segoe UI", 9, "bold"))
+        self.create_line(3, 3 + dy, self.w - 3, 3 + dy, fill=hi, width=2)
+        self.create_text(
+            self.w // 2,
+            (self.h - 1) // 2 + dy,
+            text=self.text,
+            fill=self.fg_color,
+            font=("Segoe UI", 9, "bold"),
+            justify="center",
+        )
+
+    def _on_enter(self, _e):
+        self._hover = True
+        self._draw()
+
+    def _on_leave(self):
+        self._hover = False
+        self._pressed = False
+        self._draw()
 
     def _on_press(self, _e):
         if not self._enabled:
             return
         self._pressed = True
-        self._draw(hover=True)
+        self._draw()
 
     def _on_release(self, _e):
         if not self._enabled:
             return
-        was_pressed = self._pressed
+        was = self._pressed
         self._pressed = False
-        self._draw(hover=True)
-        if was_pressed and self.command:
+        self._draw()
+        if was and self.command:
             self.command()
-
-    def _on_leave(self):
-        self._pressed = False
-        self._draw(hover=False)
 
     def set_enabled(self, enabled):
         self._enabled = enabled
@@ -1809,13 +1819,14 @@ class _Canvas3DButton(tk.Canvas):
 
 
 class _Card3D(tk.Canvas):
-    """Elevated 3D file dropzone card with layered shadow, badge pill, and click-to-select."""
-    def __init__(self, parent, title, subtitle, badge_text, accent, var, cmd, is_save=False):
-        super().__init__(parent, height=96, bg="#E8EEF5", highlightthickness=0, cursor="hand2")
+    """Horizontal 3D card matching the concept layout with colored icon tile, pill badge, and recessed input."""
+    def __init__(self, parent, title, subtitle, badge_text, accent, icon_char, var, cmd, is_save=False):
+        super().__init__(parent, height=78, bg="#E9EFF6", highlightthickness=0, cursor="hand2")
         self.title = title
         self.subtitle = subtitle
         self.badge_text = badge_text
         self.accent = accent
+        self.icon_char = icon_char
         self.var = var
         self.cmd = cmd
         self.is_save = is_save
@@ -1833,57 +1844,50 @@ class _Card3D(tk.Canvas):
 
     def _redraw(self):
         self.delete("all")
-        w = max(self.winfo_width(), 220)
-        h = max(self.winfo_height(), 90)
+        w = max(self.winfo_width(), 260)
+        h = max(self.winfo_height(), 74)
         val = self.var.get().strip()
         lift = -1 if self._hover else 0
 
-        # Layered drop shadow
-        self.create_rectangle(6, 8, w - 2, h - 1, fill="#CBD5E1", outline="#CBD5E1")
-        border_col = self.accent if (val or self._hover) else "#D8E1EB"
-        face_col = "#F8FBFF" if val else "#FFFFFF"
-
-        # Card body
-        self.create_rectangle(2, 2 + lift, w - 6, h - 5 + lift, fill=face_col, outline=border_col, width=2 if val else 1)
-        # Left 3D accent strip
-        self.create_rectangle(2, 2 + lift, 8, h - 5 + lift, fill=self.accent, outline=self.accent)
+        # Soft 3D shadow
+        self.create_rectangle(5, 7, w - 1, h - 1, fill="#CFD8E3", outline="#CFD8E3")
+        border = self.accent if (val or self._hover) else "#D7E0EA"
+        face = "#F7FAFF" if val else "#FFFFFF"
+        self.create_rectangle(1, 1 + lift, w - 5, h - 5 + lift, fill=face, outline=border, width=2 if val else 1)
 
         # Icon tile
-        self.create_rectangle(16, 12 + lift, 42, 38 + lift, fill=self.accent, outline=self.accent)
-        icon_sym = "↓" if self.is_save else "▤"
-        self.create_text(29, 25 + lift, text=icon_sym, fill="#FFFFFF", font=("Segoe UI", 11, "bold"))
+        self.create_rectangle(12, 11 + lift, 42, 41 + lift, fill=self.accent, outline=self.accent)
+        self.create_text(27, 26 + lift, text=self.icon_char, fill="#FFFFFF", font=("Segoe UI", 12, "bold"))
 
-        # Title & subtitle
-        self.create_text(52, 17 + lift, text=self.title, anchor="nw", fill="#0F172A", font=("Segoe UI", 9, "bold"))
-        self.create_text(52, 32 + lift, text=self.subtitle, anchor="nw", fill="#64748B", font=("Segoe UI", 8))
+        # Title + badge
+        self.create_text(52, 10 + lift, text=self.title, anchor="nw", fill="#0F172A", font=("Segoe UI", 9, "bold"))
+        pill_txt = "● Loaded" if val else f"● {self.badge_text}"
+        pill_bg = "#DCFCE7" if val else self.accent
+        pill_fg = "#166534" if val else "#FFFFFF"
+        pw = max(62, len(pill_txt) * 6 + 14)
+        self.create_rectangle(w - 14 - pw, 9 + lift, w - 14, 25 + lift, fill=pill_bg, outline=pill_bg)
+        self.create_text(w - 14 - pw / 2, 17 + lift, text=pill_txt, fill=pill_fg, font=("Segoe UI", 7, "bold"))
 
-        # Status pill badge (top-right)
-        pill_bg = "#DCFCE7" if val else "#F1F5F9"
-        pill_fg = "#166534" if val else self.accent
-        pill_txt = "LOADED" if val else self.badge_text
-        pw = max(54, len(pill_txt) * 7 + 14)
-        self.create_rectangle(w - 14 - pw, 12 + lift, w - 14, 28 + lift, fill=pill_bg, outline=pill_bg)
-        self.create_text(w - 14 - pw / 2, 20 + lift, text=pill_txt, fill=pill_fg, font=("Segoe UI", 7, "bold"))
-
-        # Path recessed field
-        box_y1 = 54 + lift
-        box_y2 = h - 11 + lift
-        self.create_rectangle(16, box_y1, w - 14, box_y2, fill="#F1F5F9", outline="#CBD5E1")
+        # Recessed path strip
+        y1 = 36 + lift
+        y2 = h - 11 + lift
+        self.create_rectangle(52, y1, w - 14, y2, fill="#F1F5F9", outline="#CBD5E1")
         if val:
-            disp = f"{os.path.basename(val)}  —  {val}"
-            disp_col = "#0F172A"
+            txt = f"{os.path.basename(val)} — {val}"
+            col = "#0F172A"
         else:
-            disp = "Click to choose output path" if self.is_save else "Click to choose file"
-            disp_col = "#64748B"
-        self.create_text(24, (box_y1 + box_y2) / 2, text=disp, anchor="w", fill=disp_col, font=("Consolas", 8))
+            txt = "Click to choose output path" if self.is_save else "Click to choose file"
+            col = "#64748B"
+        self.create_text(60, (y1 + y2) / 2, text=txt, anchor="w", fill=col, font=("Consolas", 8))
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v24 (3D) — Eng. Ahmed Bahgat")
-        self.geometry("1020x820")
-        self.configure(bg="#E8EEF5")
+        self.title("Weekly Report Merger v25 (3D) — Eng. Ahmed Bahgat")
+        self.geometry("1120x820")
+        self.minsize(920, 700)
+        self.configure(bg="#E9EFF6")
 
         self.prev_var = tk.StringVar()
         self.curr_var = tk.StringVar()
@@ -1914,124 +1918,113 @@ class App(tk.Tk):
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("TNotebook", background="#E8EEF5", borderwidth=0)
-        style.configure("TNotebook.Tab", background="#DCE4EE", foreground="#334155", padding=[14, 7], font=("Segoe UI", 9, "bold"))
+        style.configure("TNotebook", background="#E9EFF6", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#DCE4EE", foreground="#334155", padding=[16, 8], font=("Segoe UI", 9, "bold"))
         style.map("TNotebook.Tab", background=[("selected", "#FFFFFF")], foreground=[("selected", "#0F172A")])
-        style.configure("Blue3D.Horizontal.TProgressbar", troughcolor="#CBD5E1", background="#2563EB", bordercolor="#94A3B8", thickness=14)
+        style.configure("Green3D.Horizontal.TProgressbar", troughcolor="#E2E8F0", background="#0D9488", bordercolor="#CBD5E1", thickness=14)
 
-        # 3D Top Header Bar
-        header_bar = tk.Frame(self, bg="#0F172A", padx=18, pady=12)
-        header_bar.pack(fill="x")
-        tk.Label(
-            header_bar,
-            text="Weekly Report Merger v24 — 3D Book6 Pipeline",
-            font=("Segoe UI", 13, "bold"),
-            bg="#0F172A",
-            fg="#F8FAFC",
-        ).pack(side="left")
+        # Header Bar
+        header = tk.Frame(self, bg="#0F172A", padx=18, pady=11)
+        header.pack(fill="x")
+        tk.Label(header, text="☰  Weekly Report Merger v25 — Book6 Direct XLSX Pipeline", font=("Segoe UI", 12, "bold"), bg="#0F172A", fg="#F8FAFC").pack(side="left")
+        right_pills = tk.Frame(header, bg="#0F172A")
+        right_pills.pack(side="right")
+        tk.Label(right_pills, text="● Sourcing: replace_all", bg="#1E293B", fg="#38BDF8", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left", padx=(0, 6))
+        tk.Label(right_pills, text="● 11 Dates Formatted", bg="#1E293B", fg="#34D399", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left")
 
-        pill_right = tk.Frame(header_bar, bg="#0F172A")
-        pill_right.pack(side="right")
-        tk.Label(pill_right, text="● Sourcing: replace_all", bg="#1E293B", fg="#38BDF8", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left", padx=(0, 6))
-        tk.Label(pill_right, text="● 11 Dates Formatted", bg="#1E293B", fg="#34D399", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left")
+        # Main Outer Card (matches concept frame)
+        outer_shell = tk.Frame(self, bg="#E9EFF6", padx=12, pady=10)
+        outer_shell.pack(fill="both", expand=True)
 
-        main_pane = tk.PanedWindow(self, orient="vertical", sashrelief="raised", sashwidth=6, bg="#CBD5E1")
-        main_pane.pack(fill="both", expand=True, padx=12, pady=(8, 4))
-
-        top_container = tk.Frame(main_pane, bg="#E8EEF5")
-        bottom = tk.Frame(main_pane, bg="#E8EEF5", padx=4, pady=4)
-        main_pane.add(top_container, minsize=330, stretch="always")
-        main_pane.add(bottom, minsize=170, stretch="never")
-
-        notebook = ttk.Notebook(top_container)
+        notebook = ttk.Notebook(outer_shell)
         notebook.pack(fill="both", expand=True)
 
-        tab_main_host = tk.Frame(notebook, bg="#E8EEF5")
-        tab_extra = tk.Frame(notebook, bg="#E8EEF5", padx=10, pady=8)
-        notebook.add(tab_main_host, text="1. Core Merge & Export")
+        tab_main = tk.Frame(notebook, bg="#F8FAFC", padx=14, pady=12)
+        tab_extra = tk.Frame(notebook, bg="#F8FAFC", padx=14, pady=12)
+        notebook.add(tab_main, text="1. Core Merge & Export")
         notebook.add(tab_extra, text="2. Extra Lookup Files")
 
-        canvas = tk.Canvas(tab_main_host, bg="#E8EEF5", highlightthickness=0)
-        v_scroll = ttk.Scrollbar(tab_main_host, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=v_scroll.set)
-        v_scroll.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
+        # 2-Column Horizontal 3D File Cards Grid
+        grid = tk.Frame(tab_main, bg="#F8FAFC")
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="c3d")
+        grid.columnconfigure(1, weight=1, uniform="c3d")
 
-        tab_main = tk.Frame(canvas, bg="#E8EEF5", padx=10, pady=8)
-        canvas_win = canvas.create_window((0, 0), window=tab_main, anchor="nw")
-
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(canvas_win, width=e.width))
-        tab_main.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units") if e.delta else None, add="+")
-
-        drop_grid = tk.Frame(tab_main, bg="#E8EEF5")
-        drop_grid.pack(fill="x", pady=(0, 8))
-        drop_grid.columnconfigure(0, weight=1, uniform="dz3d")
-        drop_grid.columnconfigure(1, weight=1, uniform="dz3d")
-
-        drop_specs = [
-            (0, 0, "Last Week File (.xlsb / .xlsx)", "Baseline for Back/New & PartID filtering", "INPUT", "#2563EB", self.prev_var, self._pick_prev, False),
-            (0, 1, "Current Week File (.xlsx / .xlsb)", "Source rows to compare, extract, or merge", "INPUT", "#0F766E", self.curr_var, self._pick_curr, False),
-            (1, 0, "Master File for New Rows", "DB export with master cols for New PartIDs", "MASTER", "#4F46E5", self.master_var, self._pick_master, False),
-            (1, 1, "Tool Mapping Workbook (.xlsx)", "Tool Falg (P) & Mapping (R, S)", "MAPPING", "#D97706", self.tool_map_var, self._pick_tool_map, False),
-            (2, 0, "Sourcing Status Workbook (.xlsx)", "Shifts V,W -> T,U; replace_all -> V,W", "OUTPUT", "#7C3AED", self.sourcing_var, self._pick_sourcing, False),
-            (2, 1, "Export New Only Output", "Saves New rows + *_PartIDs.txt", "EXTRACT", "#0D9488", self.new_out_var, self._pick_new_out, True),
-            (3, 0, "Final Single Output (.xlsx)", "Direct Book6 XLSX + Summary + Splits", "SAVE", "#1D4ED8", self.out_var, self._pick_out, True),
+        cards = [
+            (0, 0, "Last Week File (.xlsb / .xlsx)", "Baseline for Back/New", "Subtle", "#2563EB", "▤", self.prev_var, self._pick_prev, False),
+            (0, 1, "Current Week File (.xlsx / .xlsb)", "Source rows to compare", "Status", "#0F766E", "↑", self.curr_var, self._pick_curr, False),
+            (1, 0, "Master File for New Rows", "DB master columns", "Pending", "#4F46E5", "⛁", self.master_var, self._pick_master, False),
+            (1, 1, "Tool Mapping Workbook (.xlsx)", "Tool Falg (P) & Mapping (R,S)", "Status", "#D97706", "⚙", self.tool_map_var, self._pick_tool_map, False),
+            (2, 0, "Sourcing Status Workbook (.xlsx)", "Shifts V,W -> T,U; replace_all", "Output", "#7C3AED", "✓", self.sourcing_var, self._pick_sourcing, False),
+            (2, 1, "Export New Only Output", "New rows + *_PartIDs.txt", "Extract", "#0D9488", "↗", self.new_out_var, self._pick_new_out, True),
+            (3, 0, "Final Single Output (.xlsx)", "Direct Book6 XLSX + Splits", "Output", "#1D4ED8", "↓", self.out_var, self._pick_out, True),
         ]
+        for r, c, title, sub, badge, accent, icon, var, cmd, is_save in cards:
+            card = _Card3D(grid, title, sub, badge, accent, icon, var, cmd, is_save=is_save)
+            card.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 7, 7 if c == 0 else 0), pady=4)
 
-        for r_idx, c_idx, title, sub, badge, accent, var, cmd, is_save in drop_specs:
-            card = _Card3D(drop_grid, title, sub, badge, accent, var, cmd, is_save=is_save)
-            card.grid(row=r_idx, column=c_idx, sticky="nsew", padx=(0 if c_idx == 0 else 6, 6 if c_idx == 0 else 0), pady=4)
+        # Execution Options + 2 Action Buttons in One Row (matches concept)
+        exec_panel = tk.Frame(tab_main, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
+        exec_panel.pack(fill="x", pady=(10, 8))
 
-        # Execution Options 3D Panel
-        card_run = tk.LabelFrame(tab_main, text="Execution Options", bg="#FFFFFF", fg="#0F172A", font=("Segoe UI", 10, "bold"), padx=12, pady=10, relief="groove", bd=2)
-        card_run.pack(fill="x", pady=(2, 4))
+        left_opts = tk.Frame(exec_panel, bg="#FFFFFF")
+        left_opts.pack(side="left", fill="x", expand=True)
 
-        opt_row = tk.Frame(card_run, bg="#FFFFFF")
-        opt_row.pack(fill="x")
-        tk.Label(opt_row, text="XLSX Engine:", bg="#FFFFFF", fg="#334155").pack(side="left")
-        ttk.Combobox(opt_row, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=12).pack(side="left", padx=(6, 12))
-        tk.Label(opt_row, text="Tool Mode:", bg="#FFFFFF", fg="#334155").pack(side="left")
-        ttk.Combobox(opt_row, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=12).pack(side="left", padx=(6, 12))
-        tk.Checkbutton(opt_row, text="Parquet Cache", variable=self.cache_var, bg="#FFFFFF", fg="#334155").pack(side="left")
-        tk.Label(opt_row, text="From:", bg="#FFFFFF", fg="#334155").pack(side="left", padx=(10, 3))
-        tk.Entry(opt_row, textvariable=self.range_from_var, width=10, relief="solid", bd=1).pack(side="left")
-        tk.Label(opt_row, text="To:", bg="#FFFFFF", fg="#334155").pack(side="left", padx=(6, 3))
-        tk.Entry(opt_row, textvariable=self.range_to_var, width=10, relief="solid", bd=1).pack(side="left")
-        tk.Label(opt_row, text="(YYYY-MM / MM-YYYY)", bg="#FFFFFF", fg="#64748B", font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+        row_a = tk.Frame(left_opts, bg="#FFFFFF")
+        row_a.pack(fill="x")
+        tk.Label(row_a, text="XLSX Engine", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
+        ttk.Combobox(row_a, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=11).pack(side="left", padx=(5, 12))
+        tk.Label(row_a, text="Tool Mode", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
+        ttk.Combobox(row_a, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=11).pack(side="left", padx=(5, 12))
+        tk.Label(row_a, text="Date Range (From / To)", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
+        tk.Entry(row_a, textvariable=self.range_from_var, width=9, relief="solid", bd=1).pack(side="left", padx=(5, 2))
+        tk.Label(row_a, text="/", bg="#FFFFFF", fg="#64748B").pack(side="left")
+        tk.Entry(row_a, textvariable=self.range_to_var, width=9, relief="solid", bd=1).pack(side="left", padx=(2, 0))
 
-        opt_row2 = tk.Frame(card_run, bg="#FFFFFF")
-        opt_row2.pack(fill="x", pady=(8, 0))
-        tk.Checkbutton(opt_row2, text="Export Split Reports", variable=self.export_splits_var, bg="#FFFFFF", fg="#334155").pack(side="left")
-        tk.Label(opt_row2, text="Split Format:", bg="#FFFFFF", fg="#334155").pack(side="left", padx=(12, 4))
-        ttk.Combobox(opt_row2, textvariable=self.split_mode_var, values=["separate_files", "sheets_in_workbook"], state="readonly", width=20).pack(side="left")
-        tk.Label(opt_row2, text="Sourcing: replace_all (forced)", bg="#FFFFFF", fg="#7C3AED", font=("Segoe UI", 8, "bold")).pack(side="right")
+        row_b = tk.Frame(left_opts, bg="#FFFFFF")
+        row_b.pack(fill="x", pady=(8, 0))
+        tk.Checkbutton(row_b, text="Export Split Reports", variable=self.export_splits_var, bg="#FFFFFF", fg="#0F172A", font=("Segoe UI", 8, "bold")).pack(side="left")
+        ttk.Combobox(row_b, textvariable=self.split_mode_var, values=["separate_files", "sheets_in_workbook"], state="readonly", width=18).pack(side="left", padx=(6, 12))
+        tk.Checkbutton(row_b, text="Parquet Cache", variable=self.cache_var, bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8)).pack(side="left")
 
-        btn_row = tk.Frame(card_run, bg="#FFFFFF")
-        btn_row.pack(fill="x", pady=(12, 0))
+        right_btns = tk.Frame(exec_panel, bg="#FFFFFF")
+        right_btns.pack(side="right", padx=(10, 0))
+        self.export_new_btn = _Canvas3DButton(right_btns, "1. Export New Only\n(+ PartIDs)", "#0D9488", width=155, height=48, command=self._start_export_new)
+        self.export_new_btn.pack(side="left", padx=(0, 8))
+        self.run_btn = _Canvas3DButton(right_btns, "2. Run Merge & Export\nSingle XLSX", "#2563EB", width=175, height=48, command=self._start_pipeline)
+        self.run_btn.pack(side="left")
 
-        self.export_new_btn = _Canvas3DButton(
-            btn_row,
-            text="1. Export New Only (+ PartIDs)",
-            bg_color="#0F766E",
-            width=235,
-            height=40,
-            command=self._start_export_new,
-        )
-        self.export_new_btn.pack(side="left")
+        # Side-by-Side Bottom Row: Progress Bar + Execution Log (matches concept)
+        bottom_row = tk.Frame(tab_main, bg="#F8FAFC")
+        bottom_row.pack(fill="both", expand=True)
+        bottom_row.columnconfigure(0, weight=2, uniform="bot")
+        bottom_row.columnconfigure(1, weight=3, uniform="bot")
 
-        self.run_btn = _Canvas3DButton(
-            btn_row,
-            text="2. Run Merge & Export Single XLSX",
-            bg_color="#2563EB",
-            width=270,
-            height=40,
-            command=self._start_pipeline,
-        )
-        self.run_btn.pack(side="right")
+        prog_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
+        prog_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        tk.Label(prog_box, text="Progress bar", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(anchor="w")
+        self.prog = ttk.Progressbar(prog_box, style="Green3D.Horizontal.TProgressbar", mode="determinate", maximum=100)
+        self.prog.pack(fill="x", pady=(8, 4))
+        self.prog_lbl = tk.Label(prog_box, text="Ready — 0%", font=("Consolas", 8), bg="#FFFFFF", fg="#475569")
+        self.prog_lbl.pack(anchor="w")
 
-        # Extra Lookup Tab
-        ctrl = tk.Frame(tab_extra, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=2)
+        log_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
+        log_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        lh = tk.Frame(log_box, bg="#FFFFFF")
+        lh.pack(fill="x")
+        tk.Label(lh, text="Execution Log", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(side="left")
+        tk.Button(lh, text="Clear Log", font=("Segoe UI", 8), bg="#E2E8F0", fg="#0F172A", relief="flat", padx=8, pady=1, command=self._clear_log).pack(side="right")
+
+        log_inner = tk.Frame(log_box, bg="#0F172A", padx=2, pady=2)
+        log_inner.pack(fill="both", expand=True, pady=(6, 0))
+        log_scroll = ttk.Scrollbar(log_inner, orient="vertical")
+        self.log = tk.Text(log_inner, height=5, bg="#0F172A", fg="#E2E8F0", font=("Consolas", 8), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
+        log_scroll.configure(command=self.log.yview)
+        log_scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+
+        # Tab 2: Extra Lookup Files
+        ctrl = tk.Frame(tab_extra, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
         ctrl.pack(fill="x", pady=(0, 8))
         tk.Label(ctrl, text="Key Column:", bg="#FFFFFF", fg="#334155").pack(side="left")
         tk.Entry(ctrl, textvariable=self.extra_key_var, width=14, relief="solid", bd=1).pack(side="left", padx=(4, 14))
@@ -2041,35 +2034,15 @@ class App(tk.Tk):
         tk.Button(ctrl, text="Remove Selected", bg="#E2E8F0", fg="#0F172A", relief="flat", padx=10, pady=4, command=self._remove_extra).pack(side="left", padx=(6, 0))
 
         cols = ("priority", "file", "key", "mode")
-        self.extra_tree = ttk.Treeview(tab_extra, columns=cols, show="headings", height=9)
-        for c, w in [("priority", 70), ("file", 580), ("key", 110), ("mode", 120)]:
+        self.extra_tree = ttk.Treeview(tab_extra, columns=cols, show="headings", height=12)
+        for c, w in [("priority", 70), ("file", 650), ("key", 120), ("mode", 120)]:
             self.extra_tree.heading(c, text=c.capitalize())
             self.extra_tree.column(c, width=w, anchor="w")
         self.extra_tree.pack(fill="both", expand=True)
 
-        # Bottom Progress + 3D Log
-        self.prog = ttk.Progressbar(bottom, style="Blue3D.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        self.prog.pack(fill="x", pady=(0, 6))
-
-        log_header = tk.Frame(bottom, bg="#E8EEF5")
-        log_header.pack(fill="x", pady=(0, 3))
-        tk.Label(log_header, text="Execution Log", font=("Segoe UI", 9, "bold"), bg="#E8EEF5", fg="#0F172A").pack(side="left")
-        tk.Button(log_header, text="Clear Log", font=("Segoe UI", 8), bg="#CBD5E1", fg="#0F172A", relief="flat", padx=8, pady=1, command=self._clear_log).pack(side="right")
-
-        log_frame = tk.Frame(bottom, bg="#0F172A", padx=2, pady=2)
-        log_frame.pack(fill="both", expand=True)
-        log_scroll = ttk.Scrollbar(log_frame, orient="vertical")
-        self.log = tk.Text(log_frame, height=8, bg="#0F172A", fg="#E2E8F0", insertbackground="#38BDF8", font=("Consolas", 9), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
-        log_hscroll = ttk.Scrollbar(bottom, orient="horizontal", command=self.log.xview)
-        log_scroll.configure(command=self.log.yview)
-        self.log.configure(xscrollcommand=log_hscroll.set)
-        log_scroll.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
-        log_hscroll.pack(fill="x")
-
-        footer = tk.Frame(self, bg="#CBD5E1", padx=16, pady=6)
+        footer = tk.Frame(self, bg="#DCE4EE", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v24 (3D)", font=("Segoe UI", 8), bg="#CBD5E1", fg="#334155").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v25 (3D)", font=("Segoe UI", 8), bg="#DCE4EE", fg="#334155").pack(side="left")
 
     def _pick_prev(self):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.parquet *.csv *.txt"), ("All Files", "*.*")])
@@ -2153,7 +2126,10 @@ class App(tk.Tk):
         self.after(0, _ui)
 
     def _set_prog(self, val):
-        self.after(0, lambda: self.prog.configure(value=val))
+        def _ui():
+            self.prog.configure(value=val)
+            self.prog_lbl.configure(text=f"Processing — {val:.0f}%")
+        self.after(0, _ui)
 
     def _set_buttons(self, enabled):
         self.export_new_btn.set_enabled(enabled)
@@ -2162,6 +2138,7 @@ class App(tk.Tk):
     def _done(self, ok, msg):
         def _ui():
             self._set_buttons(True)
+            self.prog_lbl.configure(text="Completed — 100%" if ok else "Error")
             if ok:
                 messagebox.showinfo("Done", msg)
             else:
@@ -2176,7 +2153,7 @@ class App(tk.Tk):
             messagebox.showwarning("Missing Files", "Please select Last Week, Current Week, and New Rows output path.")
             return
         self._set_buttons(False)
-        self.prog.configure(value=0)
+        self._set_prog(0)
         threading.Thread(
             target=run_extract_new,
             args=(prev_p, curr_p, new_out_p, self._append_log, self._set_prog, self._done),
@@ -2194,7 +2171,7 @@ class App(tk.Tk):
             messagebox.showwarning("Missing Files", "Please select Last Week, Current Week, and Output XLSX path.")
             return
         self._set_buttons(False)
-        self.prog.configure(value=0)
+        self._set_prog(0)
         threading.Thread(
             target=run_pipeline,
             args=(
