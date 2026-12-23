@@ -1792,7 +1792,7 @@ class _Canvas3DButton(tk.Canvas):
         self._hover = True
         self._draw()
 
-    def _on_leave(self):
+    def _on_leave(self, _e):
         self._hover = False
         self._pressed = False
         self._draw()
@@ -1819,9 +1819,9 @@ class _Canvas3DButton(tk.Canvas):
 
 
 class _Card3D(tk.Canvas):
-    """Horizontal 3D card matching the concept layout with colored icon tile, pill badge, and recessed input."""
+    """Horizontal 3D card with subtle elevation, status pill, and recessed path strip."""
     def __init__(self, parent, title, subtitle, badge_text, accent, icon_char, var, cmd, is_save=False):
-        super().__init__(parent, height=78, bg="#E9EFF6", highlightthickness=0, cursor="hand2")
+        super().__init__(parent, height=78, bg="#F8FAFC", highlightthickness=0, cursor="hand2")
         self.title = title
         self.subtitle = subtitle
         self.badge_text = badge_text
@@ -1849,29 +1849,25 @@ class _Card3D(tk.Canvas):
         val = self.var.get().strip()
         lift = -1 if self._hover else 0
 
-        # Soft 3D shadow
-        self.create_rectangle(5, 7, w - 1, h - 1, fill="#CFD8E3", outline="#CFD8E3")
-        border = self.accent if (val or self._hover) else "#D7E0EA"
-        face = "#F7FAFF" if val else "#FFFFFF"
-        self.create_rectangle(1, 1 + lift, w - 5, h - 5 + lift, fill=face, outline=border, width=2 if val else 1)
+        self.create_rectangle(4, 6, w - 1, h - 1, fill="#E2E8F0", outline="#E2E8F0")
+        border = self.accent if (val or self._hover) else "#CBD5E1"
+        face = "#F0FDF4" if val else "#FFFFFF"
+        self.create_rectangle(1, 1 + lift, w - 4, h - 4 + lift, fill=face, outline=border, width=2 if val else 1)
 
-        # Icon tile
         self.create_rectangle(12, 11 + lift, 42, 41 + lift, fill=self.accent, outline=self.accent)
         self.create_text(27, 26 + lift, text=self.icon_char, fill="#FFFFFF", font=("Segoe UI", 12, "bold"))
 
-        # Title + badge
         self.create_text(52, 10 + lift, text=self.title, anchor="nw", fill="#0F172A", font=("Segoe UI", 9, "bold"))
         pill_txt = "● Loaded" if val else f"● {self.badge_text}"
-        pill_bg = "#DCFCE7" if val else self.accent
-        pill_fg = "#166534" if val else "#FFFFFF"
+        pill_bg = "#DCFCE7" if val else "#F1F5F9"
+        pill_fg = "#166534" if val else "#475569"
         pw = max(62, len(pill_txt) * 6 + 14)
         self.create_rectangle(w - 14 - pw, 9 + lift, w - 14, 25 + lift, fill=pill_bg, outline=pill_bg)
         self.create_text(w - 14 - pw / 2, 17 + lift, text=pill_txt, fill=pill_fg, font=("Segoe UI", 7, "bold"))
 
-        # Recessed path strip
         y1 = 36 + lift
         y2 = h - 11 + lift
-        self.create_rectangle(52, y1, w - 14, y2, fill="#F1F5F9", outline="#CBD5E1")
+        self.create_rectangle(52, y1, w - 14, y2, fill="#F8FAFC", outline="#CBD5E1")
         if val:
             txt = f"{os.path.basename(val)} — {val}"
             col = "#0F172A"
@@ -1884,10 +1880,10 @@ class _Card3D(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v25 (3D) — Eng. Ahmed Bahgat")
-        self.geometry("1120x820")
-        self.minsize(920, 700)
-        self.configure(bg="#E9EFF6")
+        self.title("Not Done Weekly Report Analyzer — Eng. Ahmed Bahgat")
+        self.geometry("1120x840")
+        self.minsize(920, 720)
+        self.configure(bg="#F1F5F9")
 
         self.prev_var = tk.StringVar()
         self.curr_var = tk.StringVar()
@@ -1918,22 +1914,31 @@ class App(tk.Tk):
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("TNotebook", background="#E9EFF6", borderwidth=0)
-        style.configure("TNotebook.Tab", background="#DCE4EE", foreground="#334155", padding=[16, 8], font=("Segoe UI", 9, "bold"))
+        style.configure("TNotebook", background="#F1F5F9", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#E2E8F0", foreground="#334155", padding=[16, 8], font=("Segoe UI", 9, "bold"))
         style.map("TNotebook.Tab", background=[("selected", "#FFFFFF")], foreground=[("selected", "#0F172A")])
-        style.configure("Green3D.Horizontal.TProgressbar", troughcolor="#E2E8F0", background="#0D9488", bordercolor="#CBD5E1", thickness=14)
+        style.configure("Green3D.Horizontal.TProgressbar", troughcolor="#E2E8F0", background="#0F766E", bordercolor="#CBD5E1", thickness=14)
 
-        # Header Bar
         header = tk.Frame(self, bg="#0F172A", padx=18, pady=11)
         header.pack(fill="x")
-        tk.Label(header, text="☰  Weekly Report Merger v25 — Book6 Direct XLSX Pipeline", font=("Segoe UI", 12, "bold"), bg="#0F172A", fg="#F8FAFC").pack(side="left")
-        right_pills = tk.Frame(header, bg="#0F172A")
-        right_pills.pack(side="right")
-        tk.Label(right_pills, text="● Sourcing: replace_all", bg="#1E293B", fg="#38BDF8", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left", padx=(0, 6))
-        tk.Label(right_pills, text="● 11 Dates Formatted", bg="#1E293B", fg="#34D399", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left")
+        tk.Label(
+            header,
+            text="☰  Not Done Weekly Report Analyzer",
+            font=("Segoe UI", 12, "bold"),
+            bg="#0F172A",
+            fg="#F8FAFC",
+        ).pack(side="left")
+        tk.Label(
+            header,
+            text="● Book6 Pipeline",
+            bg="#1E293B",
+            fg="#34D399",
+            font=("Segoe UI", 8, "bold"),
+            padx=10,
+            pady=3,
+        ).pack(side="right")
 
-        # Main Outer Card (matches concept frame)
-        outer_shell = tk.Frame(self, bg="#E9EFF6", padx=12, pady=10)
+        outer_shell = tk.Frame(self, bg="#F1F5F9", padx=12, pady=10)
         outer_shell.pack(fill="both", expand=True)
 
         notebook = ttk.Notebook(outer_shell)
@@ -1944,26 +1949,24 @@ class App(tk.Tk):
         notebook.add(tab_main, text="1. Core Merge & Export")
         notebook.add(tab_extra, text="2. Extra Lookup Files")
 
-        # 2-Column Horizontal 3D File Cards Grid
         grid = tk.Frame(tab_main, bg="#F8FAFC")
         grid.pack(fill="x")
         grid.columnconfigure(0, weight=1, uniform="c3d")
         grid.columnconfigure(1, weight=1, uniform="c3d")
 
         cards = [
-            (0, 0, "Last Week File (.xlsb / .xlsx)", "Baseline for Back/New", "Subtle", "#2563EB", "▤", self.prev_var, self._pick_prev, False),
-            (0, 1, "Current Week File (.xlsx / .xlsb)", "Source rows to compare", "Status", "#0F766E", "↑", self.curr_var, self._pick_curr, False),
-            (1, 0, "Master File for New Rows", "DB master columns", "Pending", "#4F46E5", "⛁", self.master_var, self._pick_master, False),
-            (1, 1, "Tool Mapping Workbook (.xlsx)", "Tool Falg (P) & Mapping (R,S)", "Status", "#D97706", "⚙", self.tool_map_var, self._pick_tool_map, False),
-            (2, 0, "Sourcing Status Workbook (.xlsx)", "Shifts V,W -> T,U; replace_all", "Output", "#7C3AED", "✓", self.sourcing_var, self._pick_sourcing, False),
-            (2, 1, "Export New Only Output", "New rows + *_PartIDs.txt", "Extract", "#0D9488", "↗", self.new_out_var, self._pick_new_out, True),
+            (0, 0, "Last Week File (.xlsb / .xlsx)", "Baseline for Back/New", "Optional", "#2563EB", "▤", self.prev_var, self._pick_prev, False),
+            (0, 1, "Current Week File (.xlsx / .xlsb)", "Source rows to compare", "Required", "#0F766E", "↑", self.curr_var, self._pick_curr, False),
+            (1, 0, "Master File for New Rows", "DB master columns", "Optional", "#4F46E5", "⛁", self.master_var, self._pick_master, False),
+            (1, 1, "Tool Mapping Workbook (.xlsx)", "Tool Falg (P) & Mapping (R,S)", "Optional", "#D97706", "⚙", self.tool_map_var, self._pick_tool_map, False),
+            (2, 0, "Sourcing Status Workbook (.xlsx)", "Shifts V,W -> T,U; replace_all", "Optional", "#7C3AED", "✓", self.sourcing_var, self._pick_sourcing, False),
+            (2, 1, "Export New Only Output", "New rows + *_PartIDs.txt", "Output", "#0D9488", "↗", self.new_out_var, self._pick_new_out, True),
             (3, 0, "Final Single Output (.xlsx)", "Direct Book6 XLSX + Splits", "Output", "#1D4ED8", "↓", self.out_var, self._pick_out, True),
         ]
         for r, c, title, sub, badge, accent, icon, var, cmd, is_save in cards:
             card = _Card3D(grid, title, sub, badge, accent, icon, var, cmd, is_save=is_save)
             card.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 7, 7 if c == 0 else 0), pady=4)
 
-        # Execution Options + 2 Action Buttons in One Row (matches concept)
         exec_panel = tk.Frame(tab_main, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
         exec_panel.pack(fill="x", pady=(10, 8))
 
@@ -1994,22 +1997,18 @@ class App(tk.Tk):
         self.run_btn = _Canvas3DButton(right_btns, "2. Run Merge & Export\nSingle XLSX", "#2563EB", width=175, height=48, command=self._start_pipeline)
         self.run_btn.pack(side="left")
 
-        # Side-by-Side Bottom Row: Progress Bar + Execution Log (matches concept)
-        bottom_row = tk.Frame(tab_main, bg="#F8FAFC")
-        bottom_row.pack(fill="both", expand=True)
-        bottom_row.columnconfigure(0, weight=2, uniform="bot")
-        bottom_row.columnconfigure(1, weight=3, uniform="bot")
-
-        prog_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        prog_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        tk.Label(prog_box, text="Progress bar", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(anchor="w")
+        prog_box = tk.Frame(tab_main, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
+        prog_box.pack(fill="x", pady=(0, 8))
+        prog_head = tk.Frame(prog_box, bg="#FFFFFF")
+        prog_head.pack(fill="x")
+        tk.Label(prog_head, text="Progress bar", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(side="left")
+        self.prog_lbl = tk.Label(prog_head, text="Ready — 0%", font=("Consolas", 9), bg="#FFFFFF", fg="#475569")
+        self.prog_lbl.pack(side="right")
         self.prog = ttk.Progressbar(prog_box, style="Green3D.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        self.prog.pack(fill="x", pady=(8, 4))
-        self.prog_lbl = tk.Label(prog_box, text="Ready — 0%", font=("Consolas", 8), bg="#FFFFFF", fg="#475569")
-        self.prog_lbl.pack(anchor="w")
+        self.prog.pack(fill="x", pady=(8, 0))
 
-        log_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        log_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        log_box = tk.Frame(tab_main, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
+        log_box.pack(fill="both", expand=True)
         lh = tk.Frame(log_box, bg="#FFFFFF")
         lh.pack(fill="x")
         tk.Label(lh, text="Execution Log", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(side="left")
@@ -2018,12 +2017,11 @@ class App(tk.Tk):
         log_inner = tk.Frame(log_box, bg="#0F172A", padx=2, pady=2)
         log_inner.pack(fill="both", expand=True, pady=(6, 0))
         log_scroll = ttk.Scrollbar(log_inner, orient="vertical")
-        self.log = tk.Text(log_inner, height=5, bg="#0F172A", fg="#E2E8F0", font=("Consolas", 8), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
+        self.log = tk.Text(log_inner, height=7, bg="#0F172A", fg="#E2E8F0", font=("Consolas", 8), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
         log_scroll.configure(command=self.log.yview)
         log_scroll.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
 
-        # Tab 2: Extra Lookup Files
         ctrl = tk.Frame(tab_extra, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
         ctrl.pack(fill="x", pady=(0, 8))
         tk.Label(ctrl, text="Key Column:", bg="#FFFFFF", fg="#334155").pack(side="left")
@@ -2040,9 +2038,9 @@ class App(tk.Tk):
             self.extra_tree.column(c, width=w, anchor="w")
         self.extra_tree.pack(fill="both", expand=True)
 
-        footer = tk.Frame(self, bg="#DCE4EE", padx=16, pady=6)
+        footer = tk.Frame(self, bg="#E2E8F0", padx=16, pady=6)
         footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v25 (3D)", font=("Segoe UI", 8), bg="#DCE4EE", fg="#334155").pack(side="left")
+        tk.Label(footer, text="ENG Ahmed Bahgat — Not Done Weekly Report Analyzer", font=("Segoe UI", 8), bg="#E2E8F0", fg="#334155").pack(side="left")
 
     def _pick_prev(self):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.parquet *.csv *.txt"), ("All Files", "*.*")])
