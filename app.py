@@ -1741,153 +1741,254 @@ def run_pipeline(
         done_cb(False, str(e))
 
 
-class _Canvas3DButton(tk.Canvas):
-    """Beveled 3D button with shadow and press elevation."""
-    def __init__(self, parent, text, bg_color, fg_color="#FFFFFF", width=190, height=44, command=None):
-        super().__init__(parent, width=width, height=height, bg=parent["bg"], highlightthickness=0, cursor="hand2")
-        self.text = text
-        self.bg_color = bg_color
-        self.fg_color = fg_color
-        self.w = width
-        self.h = height
-        self.command = command
-        self._enabled = True
-        self._pressed = False
-        self._hover = False
-        self._draw()
-        self.bind("<ButtonPress-1>", self._on_press)
-        self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
+LIGHT_THEME = {
+    "bg": "#F8FAFC",
+    "shell_bg": "#F1F5F9",
+    "panel": "#FFFFFF",
+    "card_bg": "#F8FAFC",
+    "card_loaded": "#F0FDF4",
+    "card_border": "#E2E8F0",
+    "card_border_loaded": "#86EFAC",
+    "topbar_bg": "#FFFFFF",
+    "topbar_border": "#E2E8F0",
+    "text": "#0F172A",
+    "muted": "#64748B",
+    "pill_bg": "#F1F5F9",
+    "pill_fg": "#334155",
+    "pill_border": "#E2E8F0",
+    "status_pending_bg": "#E2E8F0",
+    "status_pending_fg": "#334155",
+    "status_ok_bg": "#DCFCE7",
+    "status_ok_fg": "#166534",
+    "input_bg": "#FFFFFF",
+    "input_fg": "#0F172A",
+    "input_border": "#CBD5E1",
+    "btn_bg": "#FFFFFF",
+    "btn_fg": "#0F172A",
+    "btn_border": "#CBD5E1",
+    "btn_primary_bg": "#0F172A",
+    "btn_primary_fg": "#FFFFFF",
+    "btn_teal_bg": "#0F766E",
+    "btn_teal_fg": "#FFFFFF",
+    "btn_disabled_bg": "#94A3B8",
+    "log_bg": "#0F172A",
+    "log_fg": "#E2E8F0",
+    "prog_trough": "#E2E8F0",
+    "prog_bar": "#0F766E",
+    "tab_bg": "#E2E8F0",
+    "tab_fg": "#334155",
+    "tab_sel_bg": "#FFFFFF",
+    "tab_sel_fg": "#0F172A",
+    "footer_bg": "#FFFFFF",
+    "footer_fg": "#64748B",
+}
 
-    @staticmethod
-    def _shade(hex_color, factor):
-        hex_color = hex_color.lstrip("#")
-        r = max(0, min(255, int(int(hex_color[0:2], 16) * factor)))
-        g = max(0, min(255, int(int(hex_color[2:4], 16) * factor)))
-        b = max(0, min(255, int(int(hex_color[4:6], 16) * factor)))
-        return f"#{r:02x}{g:02x}{b:02x}"
+DARK_THEME = {
+    "bg": "#0B1120",
+    "shell_bg": "#0B1120",
+    "panel": "#111827",
+    "card_bg": "#1E293B",
+    "card_loaded": "#052E16",
+    "card_border": "#334155",
+    "card_border_loaded": "#22C55E",
+    "topbar_bg": "#111827",
+    "topbar_border": "#1F2937",
+    "text": "#F1F5F9",
+    "muted": "#94A3B8",
+    "pill_bg": "#1E293B",
+    "pill_fg": "#CBD5E1",
+    "pill_border": "#334155",
+    "status_pending_bg": "#334155",
+    "status_pending_fg": "#E2E8F0",
+    "status_ok_bg": "#14532D",
+    "status_ok_fg": "#86EFAC",
+    "input_bg": "#0F172A",
+    "input_fg": "#F8FAFC",
+    "input_border": "#334155",
+    "btn_bg": "#1E293B",
+    "btn_fg": "#F1F5F9",
+    "btn_border": "#334155",
+    "btn_primary_bg": "#2563EB",
+    "btn_primary_fg": "#FFFFFF",
+    "btn_teal_bg": "#0D9488",
+    "btn_teal_fg": "#FFFFFF",
+    "btn_disabled_bg": "#475569",
+    "log_bg": "#020617",
+    "log_fg": "#E2E8F0",
+    "prog_trough": "#1E293B",
+    "prog_bar": "#0D9488",
+    "tab_bg": "#1E293B",
+    "tab_fg": "#94A3B8",
+    "tab_sel_bg": "#111827",
+    "tab_sel_fg": "#F8FAFC",
+    "footer_bg": "#111827",
+    "footer_fg": "#94A3B8",
+}
 
-    def _draw(self):
-        self.delete("all")
-        base = self.bg_color if self._enabled else "#94A3B8"
-        shadow = self._shade(base, 0.62)
-        hi = self._shade(base, 1.18 if self._hover else 1.08)
-        dy = 2 if (self._pressed and self._enabled) else 0
-        lip = 2 if (not self._pressed and self._enabled) else 1
 
-        self.create_rectangle(2, 5 + lip, self.w - 2, self.h - 1, fill=shadow, outline=shadow)
-        self.create_rectangle(2, 2 + dy, self.w - 2, self.h - 3 + dy, fill=base, outline=shadow)
-        self.create_line(3, 3 + dy, self.w - 3, 3 + dy, fill=hi, width=2)
-        self.create_text(
-            self.w // 2,
-            (self.h - 1) // 2 + dy,
-            text=self.text,
-            fill=self.fg_color,
-            font=("Segoe UI", 9, "bold"),
-            justify="center",
+class _ModernActionButton(tk.Button):
+    """Flat modern button matching the Electron UI."""
+    def __init__(self, parent, text, bg, fg="#FFFFFF", command=None, **kwargs):
+        super().__init__(
+            parent,
+            text=text,
+            bg=bg,
+            fg=fg,
+            activebackground=bg,
+            activeforeground=fg,
+            disabledforeground="#E2E8F0",
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            font=kwargs.pop("font", ("Segoe UI", 9, "bold")),
+            padx=kwargs.pop("padx", 14),
+            pady=kwargs.pop("pady", 8),
+            command=command,
+            **kwargs,
+        )
+        self._normal_bg = bg
+        self._disabled_bg = "#94A3B8"
+
+    def set_theme_colors(self, bg, fg, disabled_bg):
+        self._normal_bg = bg
+        self._disabled_bg = disabled_bg
+        state = str(self["state"])
+        self.configure(
+            bg=disabled_bg if state == "disabled" else bg,
+            fg=fg,
+            activebackground=bg,
+            activeforeground=fg,
         )
 
-    def _on_enter(self, _e):
-        self._hover = True
-        self._draw()
-
-    def _on_leave(self):
-        self._hover = False
-        self._pressed = False
-        self._draw()
-
-    def _on_press(self, _e):
-        if not self._enabled:
-            return
-        self._pressed = True
-        self._draw()
-
-    def _on_release(self, _e):
-        if not self._enabled:
-            return
-        was = self._pressed
-        self._pressed = False
-        self._draw()
-        if was and self.command:
-            self.command()
-
     def set_enabled(self, enabled):
-        self._enabled = enabled
-        self.configure(cursor="hand2" if enabled else "arrow")
-        self._draw()
+        if enabled:
+            self.configure(state="normal", bg=self._normal_bg, cursor="hand2")
+        else:
+            self.configure(state="disabled", bg=self._disabled_bg, cursor="arrow")
 
 
-class _Card3D(tk.Canvas):
-    """Horizontal 3D card matching the concept layout with colored icon tile, pill badge, and recessed input."""
-    def __init__(self, parent, title, subtitle, badge_text, accent, icon_char, var, cmd, is_save=False):
-        super().__init__(parent, height=78, bg="#E9EFF6", highlightthickness=0, cursor="hand2")
-        self.title = title
-        self.subtitle = subtitle
-        self.badge_text = badge_text
-        self.accent = accent
-        self.icon_char = icon_char
+class _ElectronStyleCard(tk.Frame):
+    """Clean horizontal card matching Electron renderer/app.js layout."""
+    def __init__(self, parent, title, var, cmd, is_save=False, theme=LIGHT_THEME):
+        super().__init__(
+            parent,
+            bg=theme["card_bg"],
+            highlightthickness=1,
+            highlightbackground=theme["card_border"],
+            padx=12,
+            pady=9,
+        )
         self.var = var
         self.cmd = cmd
         self.is_save = is_save
-        self._hover = False
+        self.theme = theme
 
-        self.bind("<Configure>", lambda _e: self._redraw())
-        self.bind("<Button-1>", lambda _e: self.cmd())
-        self.bind("<Enter>", lambda _e: self._set_hover(True))
-        self.bind("<Leave>", lambda _e: self._set_hover(False))
-        self.var.trace_add("write", lambda *_a: self._redraw())
+        # Top row: Title + Status Pill
+        self.top_row = tk.Frame(self, bg=theme["card_bg"])
+        self.top_row.pack(fill="x", pady=(0, 6))
 
-    def _set_hover(self, val):
-        self._hover = val
-        self._redraw()
+        self.title_lbl = tk.Label(
+            self.top_row,
+            text=title,
+            bg=theme["card_bg"],
+            fg=theme["text"],
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        self.title_lbl.pack(side="left", fill="x", expand=True)
 
-    def _redraw(self):
-        self.delete("all")
-        w = max(self.winfo_width(), 260)
-        h = max(self.winfo_height(), 74)
-        val = self.var.get().strip()
-        lift = -1 if self._hover else 0
+        self.status_lbl = tk.Label(
+            self.top_row,
+            text="Pending",
+            bg=theme["status_pending_bg"],
+            fg=theme["status_pending_fg"],
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            pady=1,
+        )
+        self.status_lbl.pack(side="right")
 
-        # Soft 3D shadow
-        self.create_rectangle(5, 7, w - 1, h - 1, fill="#CFD8E3", outline="#CFD8E3")
-        border = self.accent if (val or self._hover) else "#D7E0EA"
-        face = "#F7FAFF" if val else "#FFFFFF"
-        self.create_rectangle(1, 1 + lift, w - 5, h - 5 + lift, fill=face, outline=border, width=2 if val else 1)
+        # Bottom row: Path Entry + Browse Button
+        self.path_row = tk.Frame(self, bg=theme["card_bg"])
+        self.path_row.pack(fill="x")
 
-        # Icon tile
-        self.create_rectangle(12, 11 + lift, 42, 41 + lift, fill=self.accent, outline=self.accent)
-        self.create_text(27, 26 + lift, text=self.icon_char, fill="#FFFFFF", font=("Segoe UI", 12, "bold"))
+        self.entry = tk.Entry(
+            self.path_row,
+            textvariable=self.var,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=theme["input_border"],
+            highlightcolor=theme["btn_teal_bg"],
+            bg=theme["input_bg"],
+            fg=theme["input_fg"],
+            insertbackground=theme["input_fg"],
+            font=("Consolas", 8),
+        )
+        self.entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
 
-        # Title + badge
-        self.create_text(52, 10 + lift, text=self.title, anchor="nw", fill="#0F172A", font=("Segoe UI", 9, "bold"))
-        pill_txt = "● Loaded" if val else f"● {self.badge_text}"
-        pill_bg = "#DCFCE7" if val else self.accent
-        pill_fg = "#166534" if val else "#FFFFFF"
-        pw = max(62, len(pill_txt) * 6 + 14)
-        self.create_rectangle(w - 14 - pw, 9 + lift, w - 14, 25 + lift, fill=pill_bg, outline=pill_bg)
-        self.create_text(w - 14 - pw / 2, 17 + lift, text=pill_txt, fill=pill_fg, font=("Segoe UI", 7, "bold"))
+        self.browse_btn = tk.Button(
+            self.path_row,
+            text="Browse",
+            bg=theme["btn_bg"],
+            fg=theme["btn_fg"],
+            activebackground=theme["pill_bg"],
+            activeforeground=theme["text"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=theme["btn_border"],
+            bd=0,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+            padx=12,
+            pady=4,
+            command=self.cmd,
+        )
+        self.browse_btn.pack(side="right")
 
-        # Recessed path strip
-        y1 = 36 + lift
-        y2 = h - 11 + lift
-        self.create_rectangle(52, y1, w - 14, y2, fill="#F1F5F9", outline="#CBD5E1")
-        if val:
-            txt = f"{os.path.basename(val)} — {val}"
-            col = "#0F172A"
+        self.var.trace_add("write", lambda *_a: self._sync_state())
+        self._sync_state()
+
+    def _sync_state(self):
+        loaded = bool(self.var.get().strip())
+        t = self.theme
+        bg = t["card_loaded"] if loaded else t["card_bg"]
+        border = t["card_border_loaded"] if loaded else t["card_border"]
+        self.configure(bg=bg, highlightbackground=border)
+        self.top_row.configure(bg=bg)
+        self.path_row.configure(bg=bg)
+        self.title_lbl.configure(bg=bg, fg=t["text"])
+        if loaded:
+            self.status_lbl.configure(text="Loaded", bg=t["status_ok_bg"], fg=t["status_ok_fg"])
         else:
-            txt = "Click to choose output path" if self.is_save else "Click to choose file"
-            col = "#64748B"
-        self.create_text(60, (y1 + y2) / 2, text=txt, anchor="w", fill=col, font=("Consolas", 8))
+            self.status_lbl.configure(text="Pending", bg=t["status_pending_bg"], fg=t["status_pending_fg"])
+
+    def apply_theme(self, theme):
+        self.theme = theme
+        self.entry.configure(
+            bg=theme["input_bg"],
+            fg=theme["input_fg"],
+            insertbackground=theme["input_fg"],
+            highlightbackground=theme["input_border"],
+            highlightcolor=theme["btn_teal_bg"],
+        )
+        self.browse_btn.configure(
+            bg=theme["btn_bg"],
+            fg=theme["btn_fg"],
+            activebackground=theme["pill_bg"],
+            activeforeground=theme["text"],
+            highlightbackground=theme["btn_border"],
+        )
+        self._sync_state()
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Weekly Report Merger v25 (3D) — Eng. Ahmed Bahgat")
-        self.geometry("1120x820")
-        self.minsize(920, 700)
-        self.configure(bg="#E9EFF6")
+        self.title("Weekly Report Merger v25 — Eng. Ahmed Bahgat")
+        self.geometry("1200x840")
+        self.minsize(960, 700)
+        self._is_dark = False
+        self.theme = LIGHT_THEME
 
         self.prev_var = tk.StringVar()
         self.curr_var = tk.StringVar()
@@ -1909,140 +2010,452 @@ class App(tk.Tk):
         self.extra_key_var = tk.StringVar(value="PartID")
         self.extra_mode_var = tk.StringVar(value="fill_blanks")
         self.extra_specs = []
+        self._cards = []
 
         self._build_ui()
+        self._apply_theme(LIGHT_THEME)
 
     def _build_ui(self):
-        style = ttk.Style(self)
+        self.style = ttk.Style(self)
         try:
-            style.theme_use("clam")
+            self.style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("TNotebook", background="#E9EFF6", borderwidth=0)
-        style.configure("TNotebook.Tab", background="#DCE4EE", foreground="#334155", padding=[16, 8], font=("Segoe UI", 9, "bold"))
-        style.map("TNotebook.Tab", background=[("selected", "#FFFFFF")], foreground=[("selected", "#0F172A")])
-        style.configure("Green3D.Horizontal.TProgressbar", troughcolor="#E2E8F0", background="#0D9488", bordercolor="#CBD5E1", thickness=14)
 
-        # Header Bar
-        header = tk.Frame(self, bg="#0F172A", padx=18, pady=11)
-        header.pack(fill="x")
-        tk.Label(header, text="☰  Weekly Report Merger v25 — Book6 Direct XLSX Pipeline", font=("Segoe UI", 12, "bold"), bg="#0F172A", fg="#F8FAFC").pack(side="left")
-        right_pills = tk.Frame(header, bg="#0F172A")
-        right_pills.pack(side="right")
-        tk.Label(right_pills, text="● Sourcing: replace_all", bg="#1E293B", fg="#38BDF8", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left", padx=(0, 6))
-        tk.Label(right_pills, text="● 11 Dates Formatted", bg="#1E293B", fg="#34D399", font=("Segoe UI", 8, "bold"), padx=10, pady=3).pack(side="left")
+        # Topbar (Electron style)
+        self.topbar = tk.Frame(self, padx=22, pady=12, highlightthickness=1)
+        self.topbar.pack(fill="x")
 
-        # Main Outer Card (matches concept frame)
-        outer_shell = tk.Frame(self, bg="#E9EFF6", padx=12, pady=10)
-        outer_shell.pack(fill="both", expand=True)
+        brand_box = tk.Frame(self.topbar)
+        brand_box.pack(side="left")
+        self.brand_box = brand_box
 
-        notebook = ttk.Notebook(outer_shell)
-        notebook.pack(fill="both", expand=True)
+        self.brand_title = tk.Label(
+            brand_box,
+            text="Weekly Report Merger v25",
+            font=("Segoe UI", 13, "bold"),
+            anchor="w",
+        )
+        self.brand_title.pack(anchor="w")
 
-        tab_main = tk.Frame(notebook, bg="#F8FAFC", padx=14, pady=12)
-        tab_extra = tk.Frame(notebook, bg="#F8FAFC", padx=14, pady=12)
-        notebook.add(tab_main, text="1. Core Merge & Export")
-        notebook.add(tab_extra, text="2. Extra Lookup Files")
+        self.brand_sub = tk.Label(
+            brand_box,
+            text="Book6 Direct XLSX Pipeline • Standalone Python App",
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        self.brand_sub.pack(anchor="w")
 
-        # 2-Column Horizontal 3D File Cards Grid
-        grid = tk.Frame(tab_main, bg="#F8FAFC")
-        grid.pack(fill="x")
-        grid.columnconfigure(0, weight=1, uniform="c3d")
-        grid.columnconfigure(1, weight=1, uniform="c3d")
+        self.theme_btn = tk.Button(
+            self.topbar,
+            text="Dark Mode",
+            relief="flat",
+            highlightthickness=1,
+            bd=0,
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+            padx=12,
+            pady=6,
+            command=self._toggle_theme,
+        )
+        self.theme_btn.pack(side="right")
 
-        cards = [
-            (0, 0, "Last Week File (.xlsb / .xlsx)", "Baseline for Back/New", "Subtle", "#2563EB", "▤", self.prev_var, self._pick_prev, False),
-            (0, 1, "Current Week File (.xlsx / .xlsb)", "Source rows to compare", "Status", "#0F766E", "↑", self.curr_var, self._pick_curr, False),
-            (1, 0, "Master File for New Rows", "DB master columns", "Pending", "#4F46E5", "⛁", self.master_var, self._pick_master, False),
-            (1, 1, "Tool Mapping Workbook (.xlsx)", "Tool Falg (P) & Mapping (R,S)", "Status", "#D97706", "⚙", self.tool_map_var, self._pick_tool_map, False),
-            (2, 0, "Sourcing Status Workbook (.xlsx)", "Shifts V,W -> T,U; replace_all", "Output", "#7C3AED", "✓", self.sourcing_var, self._pick_sourcing, False),
-            (2, 1, "Export New Only Output", "New rows + *_PartIDs.txt", "Extract", "#0D9488", "↗", self.new_out_var, self._pick_new_out, True),
-            (3, 0, "Final Single Output (.xlsx)", "Direct Book6 XLSX + Splits", "Output", "#1D4ED8", "↓", self.out_var, self._pick_out, True),
+        # Main container
+        self.container = tk.Frame(self, padx=18, pady=14)
+        self.container.pack(fill="both", expand=True)
+
+        self.notebook = ttk.Notebook(self.container)
+        self.notebook.pack(fill="both", expand=True)
+
+        self.tab_main = tk.Frame(self.notebook, padx=14, pady=12)
+        self.tab_extra = tk.Frame(self.notebook, padx=14, pady=12)
+        self.notebook.add(self.tab_main, text="  01. Core Merge & Export  ")
+        self.notebook.add(self.tab_extra, text="  02. Extra Lookup Files  ")
+
+        # Section 01: Reference & Weekly Workbooks
+        self.panel1 = tk.Frame(self.tab_main, padx=16, pady=14, highlightthickness=1)
+        self.panel1.pack(fill="x", pady=(0, 12))
+
+        self.p1_head = tk.Frame(self.panel1)
+        self.p1_head.pack(fill="x", pady=(0, 10))
+
+        self.p1_left = tk.Frame(self.p1_head)
+        self.p1_left.pack(side="left")
+        self.p1_title = tk.Label(
+            self.p1_left,
+            text="01. Reference & Weekly Workbooks",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.p1_title.pack(anchor="w")
+        self.p1_sub = tk.Label(
+            self.p1_left,
+            text="Select files below. Output paths auto-fill when Current Week is chosen.",
+            font=("Segoe UI", 9),
+        )
+        self.p1_sub.pack(anchor="w")
+
+        self.badges_box = tk.Frame(self.p1_head)
+        self.badges_box.pack(side="right")
+        self.pill_sourcing = tk.Label(
+            self.badges_box,
+            text="Sourcing: replace_all",
+            font=("Segoe UI", 8, "bold"),
+            padx=10,
+            pady=4,
+            highlightthickness=1,
+        )
+        self.pill_sourcing.pack(side="left", padx=(0, 6))
+        self.pill_dates = tk.Label(
+            self.badges_box,
+            text="11 Dates Formatted",
+            font=("Segoe UI", 8, "bold"),
+            padx=10,
+            pady=4,
+            highlightthickness=1,
+        )
+        self.pill_dates.pack(side="left")
+
+        self.grid_frame = tk.Frame(self.panel1)
+        self.grid_frame.pack(fill="x")
+        self.grid_frame.columnconfigure(0, weight=1, uniform="ecard")
+        self.grid_frame.columnconfigure(1, weight=1, uniform="ecard")
+
+        card_defs = [
+            (0, 0, "Last Week File (.xlsb / .xlsx)", self.prev_var, self._pick_prev, False),
+            (0, 1, "Current Week File (.xlsx / .xlsb)", self.curr_var, self._pick_curr, False),
+            (1, 0, "Master File for New Rows", self.master_var, self._pick_master, False),
+            (1, 1, "Tool Mapping Workbook (.xlsx)", self.tool_map_var, self._pick_tool_map, False),
+            (2, 0, "Sourcing Status Workbook (.xlsx)", self.sourcing_var, self._pick_sourcing, False),
+            (2, 1, "Export New Only Output", self.new_out_var, self._pick_new_out, True),
+            (3, 0, "Final Single Output (.xlsx)", self.out_var, self._pick_out, True),
         ]
-        for r, c, title, sub, badge, accent, icon, var, cmd, is_save in cards:
-            card = _Card3D(grid, title, sub, badge, accent, icon, var, cmd, is_save=is_save)
-            card.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 7, 7 if c == 0 else 0), pady=4)
+        for r, c, title, var, cmd, is_save in card_defs:
+            card = _ElectronStyleCard(self.grid_frame, title, var, cmd, is_save=is_save, theme=self.theme)
+            card.grid(
+                row=r,
+                column=c,
+                sticky="ew",
+                padx=(0 if c == 0 else 6, 6 if c == 0 else 0),
+                pady=4,
+            )
+            self._cards.append(card)
 
-        # Execution Options + 2 Action Buttons in One Row (matches concept)
-        exec_panel = tk.Frame(tab_main, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        exec_panel.pack(fill="x", pady=(10, 8))
+        # Section 02: Execution Options
+        self.panel2 = tk.Frame(self.tab_main, padx=16, pady=14, highlightthickness=1)
+        self.panel2.pack(fill="x", pady=(0, 12))
 
-        left_opts = tk.Frame(exec_panel, bg="#FFFFFF")
-        left_opts.pack(side="left", fill="x", expand=True)
+        self.p2_head = tk.Frame(self.panel2)
+        self.p2_head.pack(fill="x")
 
-        row_a = tk.Frame(left_opts, bg="#FFFFFF")
-        row_a.pack(fill="x")
-        tk.Label(row_a, text="XLSX Engine", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
-        ttk.Combobox(row_a, textvariable=self.engine_var, values=["xlsxwriter", "openpyxl"], state="readonly", width=11).pack(side="left", padx=(5, 12))
-        tk.Label(row_a, text="Tool Mode", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
-        ttk.Combobox(row_a, textvariable=self.tool_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=11).pack(side="left", padx=(5, 12))
-        tk.Label(row_a, text="Date Range (From / To)", bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8, "bold")).pack(side="left")
-        tk.Entry(row_a, textvariable=self.range_from_var, width=9, relief="solid", bd=1).pack(side="left", padx=(5, 2))
-        tk.Label(row_a, text="/", bg="#FFFFFF", fg="#64748B").pack(side="left")
-        tk.Entry(row_a, textvariable=self.range_to_var, width=9, relief="solid", bd=1).pack(side="left", padx=(2, 0))
+        self.p2_left = tk.Frame(self.p2_head)
+        self.p2_left.pack(side="left")
+        self.p2_title = tk.Label(self.p2_left, text="02. Execution Options", font=("Segoe UI", 11, "bold"))
+        self.p2_title.pack(anchor="w")
+        self.p2_sub = tk.Label(
+            self.p2_left,
+            text="Matches your core Book6 pipeline options in app.py.",
+            font=("Segoe UI", 9),
+        )
+        self.p2_sub.pack(anchor="w")
 
-        row_b = tk.Frame(left_opts, bg="#FFFFFF")
-        row_b.pack(fill="x", pady=(8, 0))
-        tk.Checkbutton(row_b, text="Export Split Reports", variable=self.export_splits_var, bg="#FFFFFF", fg="#0F172A", font=("Segoe UI", 8, "bold")).pack(side="left")
-        ttk.Combobox(row_b, textvariable=self.split_mode_var, values=["separate_files", "sheets_in_workbook"], state="readonly", width=18).pack(side="left", padx=(6, 12))
-        tk.Checkbutton(row_b, text="Parquet Cache", variable=self.cache_var, bg="#FFFFFF", fg="#475569", font=("Segoe UI", 8)).pack(side="left")
+        self.run_group = tk.Frame(self.p2_head)
+        self.run_group.pack(side="right")
 
-        right_btns = tk.Frame(exec_panel, bg="#FFFFFF")
-        right_btns.pack(side="right", padx=(10, 0))
-        self.export_new_btn = _Canvas3DButton(right_btns, "1. Export New Only\n(+ PartIDs)", "#0D9488", width=155, height=48, command=self._start_export_new)
+        self.export_new_btn = _ModernActionButton(
+            self.run_group,
+            "1. Export New Only (+ PartIDs)",
+            bg=self.theme["btn_teal_bg"],
+            fg=self.theme["btn_teal_fg"],
+            command=self._start_export_new,
+        )
         self.export_new_btn.pack(side="left", padx=(0, 8))
-        self.run_btn = _Canvas3DButton(right_btns, "2. Run Merge & Export\nSingle XLSX", "#2563EB", width=175, height=48, command=self._start_pipeline)
+
+        self.run_btn = _ModernActionButton(
+            self.run_group,
+            "2. Run Merge & Export XLSX",
+            bg=self.theme["btn_primary_bg"],
+            fg=self.theme["btn_primary_fg"],
+            command=self._start_pipeline,
+        )
         self.run_btn.pack(side="left")
 
-        # Side-by-Side Bottom Row: Progress Bar + Execution Log (matches concept)
-        bottom_row = tk.Frame(tab_main, bg="#F8FAFC")
-        bottom_row.pack(fill="both", expand=True)
-        bottom_row.columnconfigure(0, weight=2, uniform="bot")
-        bottom_row.columnconfigure(1, weight=3, uniform="bot")
+        self.opts_row = tk.Frame(self.panel2)
+        self.opts_row.pack(fill="x", pady=(12, 0))
 
-        prog_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        prog_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        tk.Label(prog_box, text="Progress bar", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(anchor="w")
-        self.prog = ttk.Progressbar(prog_box, style="Green3D.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        self.prog.pack(fill="x", pady=(8, 4))
-        self.prog_lbl = tk.Label(prog_box, text="Ready — 0%", font=("Consolas", 8), bg="#FFFFFF", fg="#475569")
+        self.lbl_engine = tk.Label(self.opts_row, text="Engine:", font=("Segoe UI", 9))
+        self.lbl_engine.pack(side="left")
+        self.cmb_engine = ttk.Combobox(
+            self.opts_row,
+            textvariable=self.engine_var,
+            values=["xlsxwriter", "openpyxl"],
+            state="readonly",
+            width=11,
+        )
+        self.cmb_engine.pack(side="left", padx=(5, 14))
+
+        self.lbl_tool = tk.Label(self.opts_row, text="Tool Mode:", font=("Segoe UI", 9))
+        self.lbl_tool.pack(side="left")
+        self.cmb_tool = ttk.Combobox(
+            self.opts_row,
+            textvariable=self.tool_mode_var,
+            values=["fill_blanks", "overwrite"],
+            state="readonly",
+            width=11,
+        )
+        self.cmb_tool.pack(side="left", padx=(5, 14))
+
+        self.lbl_rf = tk.Label(self.opts_row, text="Range From:", font=("Segoe UI", 9))
+        self.lbl_rf.pack(side="left")
+        self.ent_rf = tk.Entry(self.opts_row, textvariable=self.range_from_var, width=9, relief="flat", highlightthickness=1)
+        self.ent_rf.pack(side="left", padx=(5, 10), ipady=2)
+
+        self.lbl_rt = tk.Label(self.opts_row, text="Range To:", font=("Segoe UI", 9))
+        self.lbl_rt.pack(side="left")
+        self.ent_rt = tk.Entry(self.opts_row, textvariable=self.range_to_var, width=9, relief="flat", highlightthickness=1)
+        self.ent_rt.pack(side="left", padx=(5, 14), ipady=2)
+
+        self.chk_splits = tk.Checkbutton(
+            self.opts_row,
+            text="Export Splits",
+            variable=self.export_splits_var,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.chk_splits.pack(side="left")
+        self.cmb_split = ttk.Combobox(
+            self.opts_row,
+            textvariable=self.split_mode_var,
+            values=["separate_files", "sheets_in_workbook"],
+            state="readonly",
+            width=18,
+        )
+        self.cmb_split.pack(side="left", padx=(6, 14))
+
+        self.chk_cache = tk.Checkbutton(
+            self.opts_row,
+            text="Parquet Cache",
+            variable=self.cache_var,
+            font=("Segoe UI", 9),
+        )
+        self.chk_cache.pack(side="left")
+
+        # Bottom grid: Progress + Execution Log
+        self.bottom_row = tk.Frame(self.tab_main)
+        self.bottom_row.pack(fill="both", expand=True)
+        self.bottom_row.columnconfigure(0, weight=2, uniform="bot")
+        self.bottom_row.columnconfigure(1, weight=3, uniform="bot")
+
+        self.prog_box = tk.Frame(self.bottom_row, padx=16, pady=12, highlightthickness=1)
+        self.prog_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self.prog_title = tk.Label(self.prog_box, text="Progress", font=("Segoe UI", 10, "bold"))
+        self.prog_title.pack(anchor="w")
+        self.prog = ttk.Progressbar(
+            self.prog_box,
+            style="Electron.Horizontal.TProgressbar",
+            mode="determinate",
+            maximum=100,
+        )
+        self.prog.pack(fill="x", pady=(10, 6))
+        self.prog_lbl = tk.Label(self.prog_box, text="Ready — 0%", font=("Consolas", 9))
         self.prog_lbl.pack(anchor="w")
 
-        log_box = tk.Frame(bottom_row, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        log_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-        lh = tk.Frame(log_box, bg="#FFFFFF")
-        lh.pack(fill="x")
-        tk.Label(lh, text="Execution Log", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#0F172A").pack(side="left")
-        tk.Button(lh, text="Clear Log", font=("Segoe UI", 8), bg="#E2E8F0", fg="#0F172A", relief="flat", padx=8, pady=1, command=self._clear_log).pack(side="right")
+        self.log_box = tk.Frame(self.bottom_row, padx=16, pady=12, highlightthickness=1)
+        self.log_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self.lh = tk.Frame(self.log_box)
+        self.lh.pack(fill="x")
+        self.log_title = tk.Label(self.lh, text="Execution Log", font=("Segoe UI", 10, "bold"))
+        self.log_title.pack(side="left")
+        self.clear_log_btn = tk.Button(
+            self.lh,
+            text="Clear",
+            relief="flat",
+            highlightthickness=1,
+            bd=0,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+            padx=10,
+            pady=2,
+            command=self._clear_log,
+        )
+        self.clear_log_btn.pack(side="right")
 
-        log_inner = tk.Frame(log_box, bg="#0F172A", padx=2, pady=2)
-        log_inner.pack(fill="both", expand=True, pady=(6, 0))
-        log_scroll = ttk.Scrollbar(log_inner, orient="vertical")
-        self.log = tk.Text(log_inner, height=5, bg="#0F172A", fg="#E2E8F0", font=("Consolas", 8), state="disabled", yscrollcommand=log_scroll.set, wrap="none")
+        self.log_inner = tk.Frame(self.log_box, padx=2, pady=2)
+        self.log_inner.pack(fill="both", expand=True, pady=(8, 0))
+        log_scroll = ttk.Scrollbar(self.log_inner, orient="vertical")
+        self.log = tk.Text(
+            self.log_inner,
+            height=6,
+            font=("Consolas", 9),
+            state="disabled",
+            relief="flat",
+            yscrollcommand=log_scroll.set,
+            wrap="none",
+        )
         log_scroll.configure(command=self.log.yview)
         log_scroll.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
 
         # Tab 2: Extra Lookup Files
-        ctrl = tk.Frame(tab_extra, bg="#FFFFFF", padx=12, pady=10, relief="groove", bd=1)
-        ctrl.pack(fill="x", pady=(0, 8))
-        tk.Label(ctrl, text="Key Column:", bg="#FFFFFF", fg="#334155").pack(side="left")
-        tk.Entry(ctrl, textvariable=self.extra_key_var, width=14, relief="solid", bd=1).pack(side="left", padx=(4, 14))
-        tk.Label(ctrl, text="Mode:", bg="#FFFFFF", fg="#334155").pack(side="left")
-        ttk.Combobox(ctrl, textvariable=self.extra_mode_var, values=["fill_blanks", "overwrite"], state="readonly", width=14).pack(side="left", padx=(4, 14))
-        tk.Button(ctrl, text="+ Add Lookup File", bg="#0F766E", fg="white", relief="flat", padx=12, pady=4, command=self._add_extra).pack(side="left")
-        tk.Button(ctrl, text="Remove Selected", bg="#E2E8F0", fg="#0F172A", relief="flat", padx=10, pady=4, command=self._remove_extra).pack(side="left", padx=(6, 0))
+        self.extra_ctrl = tk.Frame(self.tab_extra, padx=14, pady=10, highlightthickness=1)
+        self.extra_ctrl.pack(fill="x", pady=(0, 10))
+        self.lbl_ekey = tk.Label(self.extra_ctrl, text="Key Column:", font=("Segoe UI", 9))
+        self.lbl_ekey.pack(side="left")
+        self.ent_ekey = tk.Entry(self.extra_ctrl, textvariable=self.extra_key_var, width=14, relief="flat", highlightthickness=1)
+        self.ent_ekey.pack(side="left", padx=(6, 14), ipady=2)
+        self.lbl_emode = tk.Label(self.extra_ctrl, text="Mode:", font=("Segoe UI", 9))
+        self.lbl_emode.pack(side="left")
+        ttk.Combobox(
+            self.extra_ctrl,
+            textvariable=self.extra_mode_var,
+            values=["fill_blanks", "overwrite"],
+            state="readonly",
+            width=14,
+        ).pack(side="left", padx=(6, 14))
+        self.btn_add_extra = _ModernActionButton(
+            self.extra_ctrl,
+            "+ Add Lookup File",
+            bg=self.theme["btn_teal_bg"],
+            fg=self.theme["btn_teal_fg"],
+            pady=5,
+            command=self._add_extra,
+        )
+        self.btn_add_extra.pack(side="left")
+        self.btn_rem_extra = tk.Button(
+            self.extra_ctrl,
+            text="Remove Selected",
+            relief="flat",
+            highlightthickness=1,
+            bd=0,
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+            padx=12,
+            pady=5,
+            command=self._remove_extra,
+        )
+        self.btn_rem_extra.pack(side="left", padx=(8, 0))
 
         cols = ("priority", "file", "key", "mode")
-        self.extra_tree = ttk.Treeview(tab_extra, columns=cols, show="headings", height=12)
-        for c, w in [("priority", 70), ("file", 650), ("key", 120), ("mode", 120)]:
+        self.extra_tree = ttk.Treeview(self.tab_extra, columns=cols, show="headings", height=12)
+        for c, w in [("priority", 80), ("file", 680), ("key", 130), ("mode", 130)]:
             self.extra_tree.heading(c, text=c.capitalize())
             self.extra_tree.column(c, width=w, anchor="w")
         self.extra_tree.pack(fill="both", expand=True)
 
-        footer = tk.Frame(self, bg="#DCE4EE", padx=16, pady=6)
-        footer.pack(fill="x", side="bottom")
-        tk.Label(footer, text="ENG Ahmed Bahgat — Weekly Report Merger v25 (3D)", font=("Segoe UI", 8), bg="#DCE4EE", fg="#334155").pack(side="left")
+        # Footer
+        self.footer = tk.Frame(self, padx=22, pady=6, highlightthickness=1)
+        self.footer.pack(fill="x", side="bottom")
+        self.footer_lbl = tk.Label(
+            self.footer,
+            text="ENG Ahmed Bahgat — Weekly Report Merger v25",
+            font=("Segoe UI", 8),
+        )
+        self.footer_lbl.pack(side="left")
+
+    def _toggle_theme(self):
+        self._is_dark = not self._is_dark
+        self._apply_theme(DARK_THEME if self._is_dark else LIGHT_THEME)
+
+    def _apply_theme(self, t):
+        self.theme = t
+        self.configure(bg=t["bg"])
+        self.theme_btn.configure(
+            text="Light Mode" if self._is_dark else "Dark Mode",
+            bg=t["btn_bg"],
+            fg=t["btn_fg"],
+            activebackground=t["pill_bg"],
+            activeforeground=t["text"],
+            highlightbackground=t["btn_border"],
+        )
+
+        # ttk styles
+        self.style.configure("TNotebook", background=t["bg"], borderwidth=0)
+        self.style.configure(
+            "TNotebook.Tab",
+            background=t["tab_bg"],
+            foreground=t["tab_fg"],
+            padding=[14, 7],
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.style.map(
+            "TNotebook.Tab",
+            background=[("selected", t["tab_sel_bg"])],
+            foreground=[("selected", t["tab_sel_fg"])],
+        )
+        self.style.configure(
+            "Electron.Horizontal.TProgressbar",
+            troughcolor=t["prog_trough"],
+            background=t["prog_bar"],
+            bordercolor=t["card_border"],
+            thickness=14,
+        )
+
+        # Topbar
+        self.topbar.configure(bg=t["topbar_bg"], highlightbackground=t["topbar_border"])
+        self.brand_box.configure(bg=t["topbar_bg"])
+        self.brand_title.configure(bg=t["topbar_bg"], fg=t["text"])
+        self.brand_sub.configure(bg=t["topbar_bg"], fg=t["muted"])
+
+        # Containers & panels
+        self.container.configure(bg=t["bg"])
+        self.tab_main.configure(bg=t["bg"])
+        self.tab_extra.configure(bg=t["bg"])
+
+        for panel in (self.panel1, self.panel2, self.prog_box, self.log_box, self.extra_ctrl):
+            panel.configure(bg=t["panel"], highlightbackground=t["card_border"])
+
+        for fr in (self.p1_head, self.p1_left, self.badges_box, self.grid_frame, self.p2_head, self.p2_left, self.run_group, self.opts_row, self.lh):
+            fr.configure(bg=t["panel"])
+
+        self.bottom_row.configure(bg=t["bg"])
+
+        for lbl in (self.p1_title, self.p2_title, self.prog_title, self.log_title):
+            lbl.configure(bg=t["panel"], fg=t["text"])
+        for lbl in (self.p1_sub, self.p2_sub, self.prog_lbl):
+            lbl.configure(bg=t["panel"], fg=t["muted"])
+        for lbl in (self.lbl_engine, self.lbl_tool, self.lbl_rf, self.lbl_rt, self.lbl_ekey, self.lbl_emode):
+            lbl.configure(bg=t["panel"], fg=t["text"])
+
+        for pill in (self.pill_sourcing, self.pill_dates):
+            pill.configure(bg=t["pill_bg"], fg=t["pill_fg"], highlightbackground=t["pill_border"])
+
+        for ent in (self.ent_rf, self.ent_rt, self.ent_ekey):
+            ent.configure(
+                bg=t["input_bg"],
+                fg=t["input_fg"],
+                insertbackground=t["input_fg"],
+                highlightbackground=t["input_border"],
+                highlightcolor=t["btn_teal_bg"],
+            )
+
+        for chk in (self.chk_splits, self.chk_cache):
+            chk.configure(
+                bg=t["panel"],
+                fg=t["text"],
+                selectcolor=t["input_bg"],
+                activebackground=t["panel"],
+                activeforeground=t["text"],
+            )
+
+        self.export_new_btn.set_theme_colors(t["btn_teal_bg"], t["btn_teal_fg"], t["btn_disabled_bg"])
+        self.run_btn.set_theme_colors(t["btn_primary_bg"], t["btn_primary_fg"], t["btn_disabled_bg"])
+        self.btn_add_extra.set_theme_colors(t["btn_teal_bg"], t["btn_teal_fg"], t["btn_disabled_bg"])
+
+        for b in (self.clear_log_btn, self.btn_rem_extra):
+            b.configure(
+                bg=t["btn_bg"],
+                fg=t["btn_fg"],
+                activebackground=t["pill_bg"],
+                activeforeground=t["text"],
+                highlightbackground=t["btn_border"],
+            )
+
+        self.log_inner.configure(bg=t["log_bg"])
+        self.log.configure(bg=t["log_bg"], fg=t["log_fg"], insertbackground=t["log_fg"])
+
+        self.footer.configure(bg=t["footer_bg"], highlightbackground=t["topbar_border"])
+        self.footer_lbl.configure(bg=t["footer_bg"], fg=t["footer_fg"])
+
+        for card in self._cards:
+            card.apply_theme(t)
 
     def _pick_prev(self):
         p = filedialog.askopenfilename(filetypes=[("Reports", "*.xlsb *.xlsx *.parquet *.csv *.txt"), ("All Files", "*.*")])
